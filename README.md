@@ -32,8 +32,8 @@ token-usage --version
 예:
 
 ```bash
-curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.6.2/token-usage-v0.6.2-aarch64-apple-darwin.tar.gz
-tar -xzf token-usage-v0.6.2-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.7.0/token-usage-v0.7.0-aarch64-apple-darwin.tar.gz
+tar -xzf token-usage-v0.7.0-aarch64-apple-darwin.tar.gz
 mkdir -p ~/.local/bin
 mv token-usage ~/.local/bin/
 token-usage --version
@@ -345,6 +345,12 @@ cargo test
 
 - `.github/workflows/ci.yml`: PR/main push에서 fmt, clippy, test 실행
 - `.github/workflows/release.yml`: `v*` tag push 시 release archive와 `SHA256SUMS` 생성
+
+### 0.7.0 변경 사항
+
+- Claude Code JSONL 로그(`~/.claude/projects/**/*.jsonl`, `~/.config/claude/projects`, `CLAUDE_CONFIG_DIR`, `--claude-home`) 전용 파서 추가 (스트리밍 청크 중복 제거, 서브에이전트 부모 세션 롤업, `output_tokens_details.thinking_tokens` 추론 토큰 집계, `aiTitle`/`customTitle`/`summary` 세션명 추출)
+- 기존 집계(Codex · GJC · OpenCode)와 완전 분리된 격리 구조: 기본/`--client all`에서는 Claude를 제외하고 `--client claude` 명시 시에만 단독 집계
+- TUI `4 Claude` 전용 탭 및 독립 서브뷰(`Sessions` · `Dates` · `Models`) 추가 (메인·Claude 간 선택/필터/검색/스크롤 상태 독립 보존, Claude 스캔 실패 시 메인 TUI 무중단 격리)
 
 ### 0.6.1 변경 사항
 
