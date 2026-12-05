@@ -3,7 +3,7 @@ use crate::{
         AggregateOptions, AggregateSnapshot, SessionStats, TimeBucket, aggregate_with_options,
         resolve_session,
     },
-    diagnostics::Severity,
+    diagnostics::{Diagnostic, Severity},
     domain::{Client, TokenStats},
     format,
     scan::ParseResult,
@@ -219,11 +219,27 @@ pub fn build_tui_snapshots(cli: &Cli) -> Result<TuiSnapshots> {
     thread::scope(|scope| -> Result<TuiSnapshots> {
         let claude_handle = scope.spawn(|| build_claude_snapshot(cli));
         let main = build_snapshot(cli)?;
-        let claude = claude_handle
-            .join()
-            .map_err(|_| anyhow::anyhow!("Claude parser thread panicked"))??;
+        let claude = match claude_handle.join() {
+            Ok(Ok(snapshot)) => snapshot,
+            Ok(Err(err)) => failed_claude_snapshot(cli, format!("{err:#}"))?,
+            Err(_) => failed_claude_snapshot(cli, "Claude parser thread panicked".into())?,
+        };
         Ok(TuiSnapshots { main, claude })
     })
+}
+
+fn failed_claude_snapshot(cli: &Cli, message: String) -> Result<AggregateSnapshot> {
+    let options = build_aggregate_options(cli)?;
+    let mut snapshot = aggregate_with_options(vec![], &options)?;
+    snapshot.diagnostics.push(Diagnostic::error(
+        Client::Claude,
+        "ClaudeScanFailed",
+        message,
+        cli.claude_home.clone(),
+        None,
+    ));
+    snapshot.source_counts.errors = snapshot.source_counts.errors.saturating_add(1);
+    Ok(snapshot)
 }
 
 fn build_aggregate_options(cli: &Cli) -> Result<AggregateOptions> {
@@ -417,5 +433,56 @@ mod tests {
         assert_eq!(tui_snaps.main.totals.total_tokens, 150);
         assert_eq!(tui_snaps.claude.sessions.len(), 1);
         assert_eq!(tui_snaps.claude.totals.total_tokens, 640);
+    }
+
+    #[test]
+    fn claude_snapshot_failure_does_not_block_main_tui_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_home = dir.path().join("codex-missing");
+        let gjc_home = dir.path().join("gjc");
+        let opencode_db = dir.path().join("opencode-missing.db");
+        let claude_home = dir.path().join("claude");
+
+        std::fs::create_dir_all(&gjc_home).unwrap();
+        std::fs::write(
+            gjc_home.join("gjc-sess.jsonl"),
+            r#"{"type":"assistant","sessionId":"g1","timestamp":"2026-03-11T10:00:00Z","message":{"id":"gm1","role":"assistant","model":"gpt-gjc","usage":{"input_tokens":100,"output_tokens":50,"total_tokens":150}}}"#,
+        )
+        .unwrap();
+
+        // Trigger an aggregate overflow error in the Claude snapshot (two max-range records)
+        let claude_proj = claude_home.join("projects").join("-Users-dev-bad");
+        std::fs::create_dir_all(&claude_proj).unwrap();
+        std::fs::write(
+            claude_proj.join("overflow.jsonl"),
+            [
+                r#"{"type":"assistant","sessionId":"c1","timestamp":"2026-03-11T10:00:00Z","requestId":"r1","message":{"id":"m1","role":"assistant","model":"claude-opus-4-6","usage":{"input_tokens":18446744073709551614,"output_tokens":1}}}"#,
+                r#"{"type":"assistant","sessionId":"c1","timestamp":"2026-03-11T10:01:00Z","requestId":"r2","message":{"id":"m2","role":"assistant","model":"claude-opus-4-6","usage":{"input_tokens":10,"output_tokens":1}}}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let cli = Cli::try_parse_from([
+            "token-usage",
+            "--client",
+            "gjc",
+            "--codex-home",
+            codex_home.to_str().unwrap(),
+            "--gjc-home",
+            gjc_home.to_str().unwrap(),
+            "--opencode-db",
+            opencode_db.to_str().unwrap(),
+            "--claude-home",
+            claude_home.to_str().unwrap(),
+        ])
+        .unwrap();
+
+        let tui_snaps = build_tui_snapshots(&cli).unwrap();
+        assert_eq!(tui_snaps.main.sessions.len(), 1);
+        assert_eq!(tui_snaps.main.totals.total_tokens, 150);
+        assert!(tui_snaps.claude.sessions.is_empty());
+        assert_eq!(tui_snaps.claude.source_counts.errors, 1);
+        assert_eq!(tui_snaps.claude.diagnostics[0].code, "ClaudeScanFailed");
     }
 }

@@ -226,7 +226,20 @@ fn parse_file(path: &Path) -> Result<FileOutput> {
         files_scanned: 1,
         ..Default::default()
     };
-    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) => {
+            output.records_skipped += 1;
+            output.diagnostics.push(Diagnostic::error(
+                Client::Claude,
+                "ClaudeFileReadError",
+                format!("failed to open {}: {err}", path.display()),
+                Some(path.to_path_buf()),
+                None,
+            ));
+            return Ok(output);
+        }
+    };
     let mut reader = BufReader::with_capacity(READ_BUF_CAPACITY, file);
 
     let fallback_session_id = path
@@ -244,16 +257,43 @@ fn parse_file(path: &Path) -> Result<FileOutput> {
     let mut metadata: BTreeMap<SessionKey, SessionMetadata> = BTreeMap::new();
     let mut file_dedup: HashMap<String, usize> = HashMap::new();
 
-    let mut line = String::new();
+    let mut raw_line = Vec::new();
     let mut line_no: u64 = 0;
 
     loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            break;
+        raw_line.clear();
+        match reader.read_until(b'\n', &mut raw_line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(err) => {
+                output.records_skipped += 1;
+                output.diagnostics.push(Diagnostic::error(
+                    Client::Claude,
+                    "ClaudeFileReadError",
+                    format!("failed to read {}: {err}", path.display()),
+                    Some(path.to_path_buf()),
+                    Some(line_no.saturating_add(1)),
+                ));
+                break;
+            }
         }
         line_no += 1;
         output.lines_read += 1;
+
+        let line = match std::str::from_utf8(&raw_line) {
+            Ok(line) => line,
+            Err(err) => {
+                output.records_skipped += 1;
+                output.diagnostics.push(Diagnostic::warning(
+                    Client::Claude,
+                    "ClaudeInvalidUtf8",
+                    format!("invalid utf-8 line skipped: {err}"),
+                    Some(path.to_path_buf()),
+                    Some(line_no),
+                ));
+                continue;
+            }
+        };
 
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -640,5 +680,24 @@ mod tests {
         assert_eq!(rec.tokens.reasoning_known, 320);
         assert!(!rec.tokens.reasoning_has_unknown);
         assert_eq!(rec.tokens.total_tokens, 620);
+    }
+
+    #[test]
+    fn invalid_utf8_line_emits_diagnostic_and_preserves_valid_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mixed-utf8.jsonl");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        bytes.extend_from_slice(
+            br#"{"type":"assistant","sessionId":"s-utf8","timestamp":"2026-03-11T10:00:00Z","requestId":"r1","message":{"id":"m1","role":"assistant","model":"claude-sonnet-4-5-20250929","usage":{"input_tokens":12,"output_tokens":8}}}"#,
+        );
+        bytes.push(b'\n');
+        fs::write(&file, bytes).unwrap();
+
+        let res = parse(dir.path()).unwrap();
+        assert_eq!(res.records.len(), 1);
+        assert_eq!(res.records[0].tokens.total_tokens, 20);
+        assert_eq!(res.diagnostics.len(), 1);
+        assert_eq!(res.diagnostics[0].code, "ClaudeInvalidUtf8");
     }
 }
