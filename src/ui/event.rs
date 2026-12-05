@@ -6,9 +6,30 @@ use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 
+#[cfg(test)]
 pub fn handle_key<F>(app: &mut App, key: KeyEvent, reload: &mut F) -> Result<bool>
 where
     F: FnMut() -> Result<crate::aggregate::AggregateSnapshot>,
+{
+    handle_key_inner(app, key, |app| match reload() {
+        Ok(snapshot) => app.replace_snapshot(snapshot),
+        Err(e) => app.footer_error = Some(format!("reload failed: {e:#}")),
+    })
+}
+
+pub fn handle_key_snapshots<F>(app: &mut App, key: KeyEvent, reload: &mut F) -> Result<bool>
+where
+    F: FnMut() -> Result<crate::cli::TuiSnapshots>,
+{
+    handle_key_inner(app, key, |app| match reload() {
+        Ok(snapshots) => app.replace_snapshots(snapshots),
+        Err(e) => app.footer_error = Some(format!("reload failed: {e:#}")),
+    })
+}
+
+fn handle_key_inner<R>(app: &mut App, key: KeyEvent, mut on_reload: R) -> Result<bool>
+where
+    R: FnMut(&mut App),
 {
     if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
         return Ok(true);
@@ -55,9 +76,13 @@ where
                 return Ok(true);
             }
         }
-        KeyCode::Char('1') => app.switch_tab(ViewTab::Sessions),
-        KeyCode::Char('2') => app.switch_tab(ViewTab::Dates),
-        KeyCode::Char('3') => app.switch_tab(ViewTab::Models),
+        KeyCode::Char('1') => app.switch_main_tab(ViewTab::Sessions),
+        KeyCode::Char('2') => app.switch_main_tab(ViewTab::Dates),
+        KeyCode::Char('3') => app.switch_main_tab(ViewTab::Models),
+        KeyCode::Char('4') => app.open_claude_tab(),
+        KeyCode::Char('m') if app.is_claude_workspace() => {
+            app.switch_claude_subview(ViewTab::Models)
+        }
         KeyCode::Char('c') => app.cycle_client_filter(),
         KeyCode::Char('f') => app.cycle_period_filter(),
         KeyCode::Char('F') | KeyCode::Char('n') => app.start_period_input(),
@@ -80,10 +105,7 @@ where
         KeyCode::Char('s') => app.toggle_sort(),
         KeyCode::Char('/') => app.start_search(),
         KeyCode::Char('?') => app.help_visible = true,
-        KeyCode::Char('r') => match reload() {
-            Ok(snapshot) => app.replace_snapshot(snapshot),
-            Err(e) => app.footer_error = Some(format!("reload failed: {e:#}")),
-        },
+        KeyCode::Char('r') => on_reload(app),
         _ => {}
     }
     Ok(false)
@@ -124,11 +146,24 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent, area: Rect) {
             if contains(l.header, col, row) && row == l.header.y {
                 let rel_x = col.saturating_sub(l.header.x);
                 if (14..26).contains(&rel_x) {
-                    app.switch_tab(ViewTab::Sessions);
+                    app.switch_main_tab(ViewTab::Sessions);
                 } else if (27..36).contains(&rel_x) {
-                    app.switch_tab(ViewTab::Dates);
+                    app.switch_main_tab(ViewTab::Dates);
                 } else if (37..47).contains(&rel_x) {
-                    app.switch_tab(ViewTab::Models);
+                    app.switch_main_tab(ViewTab::Models);
+                } else if (50..60).contains(&rel_x) {
+                    app.open_claude_tab();
+                }
+                return;
+            }
+            if app.is_claude_workspace() && contains(l.header, col, row) && row == l.header.y + 1 {
+                let rel_x = col.saturating_sub(l.header.x);
+                if (11..19).contains(&rel_x) {
+                    app.switch_claude_subview(ViewTab::Sessions);
+                } else if (22..27).contains(&rel_x) {
+                    app.switch_claude_subview(ViewTab::Dates);
+                } else if (30..36).contains(&rel_x) {
+                    app.switch_claude_subview(ViewTab::Models);
                 }
                 return;
             }

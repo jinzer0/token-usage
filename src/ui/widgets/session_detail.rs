@@ -217,6 +217,7 @@ fn detail_lines_with_data(
         Client::Codex => "CODEX",
         Client::Gjc => "GJC",
         Client::OpenCode => "OPENCODE",
+        Client::Claude => "CLAUDE",
     };
     lines.push(Line::from(vec![
         Span::styled(
@@ -225,6 +226,7 @@ fn detail_lines_with_data(
                 Client::Codex => theme.client_codex(),
                 Client::Gjc => theme.client_gjc(),
                 Client::OpenCode => theme.client_opencode(),
+                Client::Claude => theme.client_claude(),
             },
         ),
         Span::raw(" "),

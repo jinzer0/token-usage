@@ -815,7 +815,7 @@ fn parse_rollup(root: &Path, client: Client) -> ParseResult {
     match client {
         Client::Gjc => sources::gjc::parse(root).unwrap(),
         Client::Codex => sources::codex::parse(root).unwrap(),
-        Client::OpenCode => unreachable!(),
+        Client::OpenCode | Client::Claude => unreachable!(),
     }
 }
 

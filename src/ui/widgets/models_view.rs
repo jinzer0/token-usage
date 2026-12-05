@@ -425,6 +425,7 @@ fn model_detail_lines(
             Client::Codex => "C",
             Client::Gjc => "G",
             Client::OpenCode => "O",
+            Client::Claude => "A",
         };
         let label = name.as_deref().unwrap_or(&key.id.0);
         let total = format::token_count(*tokens);
@@ -443,6 +444,7 @@ fn model_detail_lines(
                     Client::Codex => theme.client_codex(),
                     Client::Gjc => theme.client_gjc(),
                     Client::OpenCode => theme.client_opencode(),
+                    Client::Claude => theme.client_claude(),
                 },
             ),
             Span::raw("] "),
@@ -463,6 +465,7 @@ fn format_client_tags(clients: &[Client]) -> String {
             Client::Codex => "C",
             Client::Gjc => "G",
             Client::OpenCode => "O",
+            Client::Claude => "A",
         })
         .collect::<Vec<_>>()
         .join("/");

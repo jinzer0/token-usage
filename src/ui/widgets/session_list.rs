@@ -32,6 +32,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
                 Client::Codex => "C",
                 Client::Gjc => "G",
                 Client::OpenCode => "O",
+                Client::Claude => "A",
             };
             let client_style = if selected && focused {
                 focused_row_style
@@ -40,6 +41,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
                     Client::Codex => theme.client_codex(),
                     Client::Gjc => theme.client_gjc(),
                     Client::OpenCode => theme.client_opencode(),
+                    Client::Claude => theme.client_claude(),
                 }
             };
             let total = format::token_count(app.display_session_tokens(*idx)?.total_tokens);

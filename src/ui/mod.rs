@@ -16,7 +16,7 @@ use std::{io, time::Duration};
 
 pub use app::App;
 
-use crate::{aggregate::AggregateSnapshot, domain::SessionKey};
+use crate::{aggregate::AggregateSnapshot, cli::TuiSnapshots, domain::SessionKey};
 
 pub fn run<F>(snapshot: AggregateSnapshot, reload: F) -> Result<()>
 where
@@ -33,9 +33,35 @@ pub fn run_with_initial<F>(
 where
     F: FnMut() -> Result<AggregateSnapshot>,
 {
+    let empty_claude = crate::aggregate::aggregate(vec![])?;
+    run_with_snapshots(
+        TuiSnapshots {
+            main: snapshot,
+            claude: empty_claude.clone(),
+        },
+        initial,
+        false,
+        move || {
+            Ok(TuiSnapshots {
+                main: reload()?,
+                claude: empty_claude.clone(),
+            })
+        },
+    )
+}
+
+pub fn run_with_snapshots<F>(
+    snapshots: TuiSnapshots,
+    initial: Option<SessionKey>,
+    start_in_claude: bool,
+    mut reload: F,
+) -> Result<()>
+where
+    F: FnMut() -> Result<TuiSnapshots>,
+{
     let _guard = TerminalGuard::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let mut app = App::with_initial_session(snapshot, initial);
+    let mut app = App::with_snapshots(snapshots.main, snapshots.claude, initial, start_in_claude);
     let mut last_area = Rect::default();
 
     loop {
@@ -47,7 +73,7 @@ where
             continue;
         }
         match ct_event::read()? {
-            Event::Key(key) if event::handle_key(&mut app, key, &mut reload)? => break,
+            Event::Key(key) if event::handle_key_snapshots(&mut app, key, &mut reload)? => break,
             Event::Mouse(mouse) => event::handle_mouse(&mut app, mouse, last_area),
             _ => {}
         }

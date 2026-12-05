@@ -17,13 +17,14 @@ use ratatui::{
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     let active_tab_style = theme.tab_active();
     let inactive_tab_style = theme.tab_inactive();
+    let in_claude = app.is_claude_workspace();
 
     let mut tabs = vec![
         Span::styled(" token-usage ", theme.title()),
         Span::raw(" "),
         Span::styled(
             " 1 Sessions ",
-            if app.tab == ViewTab::Sessions {
+            if !in_claude && app.tab == ViewTab::Sessions {
                 active_tab_style
             } else {
                 inactive_tab_style
@@ -32,7 +33,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
         Span::raw(" "),
         Span::styled(
             " 2 Dates ",
-            if app.tab == ViewTab::Dates {
+            if !in_claude && app.tab == ViewTab::Dates {
                 active_tab_style
             } else {
                 inactive_tab_style
@@ -41,30 +42,46 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
         Span::raw(" "),
         Span::styled(
             " 3 Models ",
-            if app.tab == ViewTab::Models {
+            if !in_claude && app.tab == ViewTab::Models {
                 active_tab_style
+            } else {
+                inactive_tab_style
+            },
+        ),
+        Span::styled(" │ ", theme.muted_text()),
+        Span::styled(
+            " 4 Claude ",
+            if in_claude {
+                theme.tab_claude_active()
             } else {
                 inactive_tab_style
             },
         ),
     ];
     if area.width >= 110 {
-        let count = |client| {
-            app.snapshot
-                .sessions
-                .iter()
-                .filter(|session| session.key.client == client)
-                .count()
-        };
-        tabs.push(Span::styled(
-            format!(
-                "   codex {} · gjc {} · opencode {}",
-                count(Client::Codex),
-                count(Client::Gjc),
-                count(Client::OpenCode)
-            ),
-            theme.muted_text(),
-        ));
+        if in_claude {
+            tabs.push(Span::styled(
+                format!("   isolated · claude {}", app.snapshot.sessions.len()),
+                theme.muted_text(),
+            ));
+        } else {
+            let count = |client| {
+                app.snapshot
+                    .sessions
+                    .iter()
+                    .filter(|session| session.key.client == client)
+                    .count()
+            };
+            tabs.push(Span::styled(
+                format!(
+                    "   codex {} · gjc {} · opencode {}",
+                    count(Client::Codex),
+                    count(Client::Gjc),
+                    count(Client::OpenCode)
+                ),
+                theme.muted_text(),
+            ));
+        }
     }
     if area.width >= 80 {
         tabs.push(Span::styled(
@@ -79,7 +96,65 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
         ));
     }
     let filtered = app.client_filter != ClientScope::All || app.period_filter != PeriodFilter::All;
-    let mut summary = if filtered {
+    let mut summary = if in_claude {
+        let mut spans = vec![
+            Span::raw(" "),
+            Span::styled(" Claude ", theme.tab_claude_active()),
+            Span::raw("  "),
+            Span::styled(
+                "Sessions",
+                if app.tab == ViewTab::Sessions {
+                    theme.subtab_active()
+                } else {
+                    inactive_tab_style
+                },
+            ),
+            Span::styled(" · ", theme.muted_text()),
+            Span::styled(
+                "Dates",
+                if app.tab == ViewTab::Dates {
+                    theme.subtab_active()
+                } else {
+                    inactive_tab_style
+                },
+            ),
+            Span::styled(" · ", theme.muted_text()),
+            Span::styled(
+                "Models",
+                if app.tab == ViewTab::Models {
+                    theme.subtab_active()
+                } else {
+                    inactive_tab_style
+                },
+            ),
+            Span::styled("  · ", theme.muted_text()),
+        ];
+        if app.period_filter != PeriodFilter::All {
+            spans.push(Span::styled(
+                format!(
+                    "{} sessions · {} tokens",
+                    app.filtered_session_count(),
+                    format::token_count(app.filtered_total_tokens())
+                ),
+                theme.header(),
+            ));
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(
+                format!(" {} ", app.period_filter.label()),
+                theme.filter_badge(),
+            ));
+        } else {
+            spans.push(Span::styled(
+                format!(
+                    "{} sessions · {} tokens",
+                    app.snapshot.sessions.len(),
+                    format::token_count(app.snapshot.totals.total_tokens)
+                ),
+                theme.header(),
+            ));
+        }
+        spans
+    } else if filtered {
         vec![
             Span::styled(
                 format!(
@@ -126,7 +201,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
                 theme.muted_text(),
             ));
         }
-    } else if area.width >= 110 && !filtered {
+    } else if area.width >= if in_claude { 130 } else { 110 } && !filtered {
         summary.push(Span::styled(
             format!(
                 "   today {} · 7d {} · 30d {}",
