@@ -514,4 +514,116 @@ mod tests {
         app.confirm_search();
         assert_eq!(app.filtered_sessions.len(), 1);
     }
+
+    #[test]
+    fn claude_tab_is_isolated_with_independent_subviews_and_state() {
+        let mut main_res = ParseResult::empty(Client::Gjc, "main-fixture".into());
+        main_res.records.push(UsageRecord {
+            session_key: SessionKey {
+                client: Client::Gjc,
+                id: SessionId("main-1".into()),
+            },
+            parent_session_key: None,
+            message_id: None,
+            source_path: "main-fixture".into(),
+            source_line: None,
+            started_at: Some("2026-03-11T10:00:00Z".parse().unwrap()),
+            session_name: Some("Main GJC Session".into()),
+            workspace: None,
+            model: "gpt-main".into(),
+            reasoning_effort: None,
+            tokens: TokenStats {
+                total_tokens: 500,
+                input_total: 400,
+                output_total: 100,
+                ..Default::default()
+            },
+        });
+        let mut claude_res = ParseResult::empty(Client::Claude, "claude-fixture".into());
+        claude_res.records.push(UsageRecord {
+            session_key: SessionKey {
+                client: Client::Claude,
+                id: SessionId("claude-1".into()),
+            },
+            parent_session_key: None,
+            message_id: None,
+            source_path: "claude-fixture".into(),
+            source_line: None,
+            started_at: Some("2026-03-11T12:00:00Z".parse().unwrap()),
+            session_name: Some("Claude Isolated Session".into()),
+            workspace: Some("/Users/dev/claude-repo".into()),
+            model: "claude-opus-4-6".into(),
+            reasoning_effort: None,
+            tokens: TokenStats {
+                input_uncached: 100,
+                cache_read: 500,
+                cache_write: 200,
+                input_total: 800,
+                output_total: 200,
+                total_tokens: 1000,
+                reasoning_known: 0,
+                reasoning_has_unknown: true,
+            },
+        });
+        let main_snap = aggregate(vec![main_res]).unwrap();
+        let claude_snap = aggregate(vec![claude_res]).unwrap();
+
+        let mut app = App::with_snapshots(main_snap, claude_snap, None, false);
+
+        // Main view shows Main session, does NOT leak Claude session/tokens, shows 4 Claude tab
+        let main_text = screen(&draw(&mut app, 140, 24));
+        assert!(main_text.contains("4 Claude"), "{main_text}");
+        assert!(main_text.contains("Main GJC Session"), "{main_text}");
+        assert!(main_text.contains("Total 500"), "{main_text}");
+        assert!(
+            !main_text.contains("Claude Isolated Session"),
+            "{main_text}"
+        );
+        assert!(!main_text.contains("claude-opus-4-6"), "{main_text}");
+
+        // Switch to 4 Claude tab
+        app.open_claude_tab();
+        assert!(app.is_claude_workspace());
+        assert_eq!(app.tab, ViewTab::Sessions);
+        let claude_text = screen(&draw(&mut app, 140, 24));
+        assert!(claude_text.contains("CLAUDE"), "{claude_text}");
+        assert!(
+            claude_text.contains("Claude Isolated Session"),
+            "{claude_text}"
+        );
+        assert!(claude_text.contains("claude-opus-4-6"), "{claude_text}");
+        assert!(claude_text.contains("Total 1000"), "{claude_text}");
+        assert!(!claude_text.contains("Main GJC Session"), "{claude_text}");
+
+        // Pressing 4 again cycles Claude subviews: Sessions -> Dates -> Models -> Sessions
+        app.open_claude_tab();
+        assert!(app.is_claude_workspace());
+        assert_eq!(app.tab, ViewTab::Dates);
+        let claude_dates = screen(&draw(&mut app, 140, 24));
+        assert!(
+            claude_dates.contains("Claude Isolated Session"),
+            "{claude_dates}"
+        );
+
+        app.open_claude_tab();
+        assert!(app.is_claude_workspace());
+        assert_eq!(app.tab, ViewTab::Models);
+        let claude_models = screen(&draw(&mut app, 140, 24));
+        assert!(claude_models.contains("claude-opus-4-6"), "{claude_models}");
+        assert!(!claude_models.contains("gpt-main"), "{claude_models}");
+
+        // Client filter cycle is a no-op inside Claude workspace
+        app.cycle_client_filter();
+        assert_eq!(app.client_filter, crate::ui::app::ClientScope::All);
+
+        // Returning to Main tab 1 restores Main workspace cleanly
+        app.switch_main_tab(ViewTab::Sessions);
+        assert!(!app.is_claude_workspace());
+        let back_main = screen(&draw(&mut app, 140, 24));
+        assert!(back_main.contains("Main GJC Session"), "{back_main}");
+        assert!(
+            !back_main.contains("Claude Isolated Session"),
+            "{back_main}"
+        );
+    }
 }

@@ -8,6 +8,7 @@ pub enum Client {
     Codex,
     Gjc,
     OpenCode,
+    Claude,
 }
 
 impl fmt::Display for Client {
@@ -16,6 +17,7 @@ impl fmt::Display for Client {
             Client::Codex => "codex",
             Client::Gjc => "gjc",
             Client::OpenCode => "opencode",
+            Client::Claude => "claude",
         })
     }
 }

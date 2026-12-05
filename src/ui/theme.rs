@@ -72,6 +72,11 @@ impl Theme {
             .fg(Color::Green)
             .add_modifier(Modifier::BOLD)
     }
+    pub fn client_claude(&self) -> Style {
+        Style::default()
+            .fg(Color::LightRed)
+            .add_modifier(Modifier::BOLD)
+    }
     pub fn bar_full(&self) -> Style {
         Style::default().fg(Color::Cyan)
     }
@@ -83,6 +88,17 @@ impl Theme {
             .fg(Color::Black)
             .bg(Color::Cyan)
             .add_modifier(Modifier::BOLD)
+    }
+    pub fn tab_claude_active(&self) -> Style {
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::LightRed)
+            .add_modifier(Modifier::BOLD)
+    }
+    pub fn subtab_active(&self) -> Style {
+        Style::default()
+            .fg(Color::LightRed)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     }
     pub fn tab_inactive(&self) -> Style {
         Style::default().fg(Color::Gray)

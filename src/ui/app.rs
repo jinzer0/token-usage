@@ -15,6 +15,20 @@ pub enum ViewTab {
     Dates,
     Models,
 }
+impl ViewTab {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Sessions => Self::Dates,
+            Self::Dates => Self::Models,
+            Self::Models => Self::Sessions,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Workspace {
+    Main,
+    Claude,
+}
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum ClientScope {
     All,
@@ -218,7 +232,58 @@ impl TabState {
     }
 }
 
+#[derive(Clone)]
+struct WorkspaceState {
+    snapshot: AggregateSnapshot,
+    tab: ViewTab,
+    sort: SessionSort,
+    focus: PaneFocus,
+    client_filter: ClientScope,
+    period_filter: PeriodFilter,
+    pinned_session: Option<SessionKey>,
+    date_list_state: ListState,
+    selected_date: Option<DetailScope>,
+    session_list_state: ListState,
+    selected_session: Option<SessionKey>,
+    model_list_state: ListState,
+    selected_model: Option<String>,
+    model_sort: ModelSort,
+    detail_scroll: usize,
+    breakdown: bool,
+    search: SearchState,
+    sessions_state: TabState,
+    dates_state: TabState,
+    models_state: TabState,
+}
+impl WorkspaceState {
+    fn new(snapshot: AggregateSnapshot, initial: Option<SessionKey>) -> Self {
+        Self {
+            snapshot,
+            tab: ViewTab::Sessions,
+            sort: SessionSort::LastUsed,
+            focus: PaneFocus::Sessions,
+            client_filter: ClientScope::All,
+            period_filter: PeriodFilter::All,
+            pinned_session: None,
+            date_list_state: ListState::default(),
+            selected_date: None,
+            session_list_state: ListState::default(),
+            selected_session: initial,
+            model_list_state: ListState::default(),
+            selected_model: None,
+            model_sort: ModelSort::Tokens,
+            detail_scroll: 0,
+            breakdown: false,
+            search: SearchState::default(),
+            sessions_state: TabState::new(PaneFocus::Sessions),
+            dates_state: TabState::new(PaneFocus::Dates),
+            models_state: TabState::new(PaneFocus::Models),
+        }
+    }
+}
+
 pub struct App {
+    pub workspace: Workspace,
     pub snapshot: AggregateSnapshot,
     pub tab: ViewTab,
     pub sort: SessionSort,
@@ -252,14 +317,41 @@ pub struct App {
     sessions_state: TabState,
     dates_state: TabState,
     models_state: TabState,
+    other_workspace: WorkspaceState,
 }
 impl App {
     pub fn new(snapshot: AggregateSnapshot) -> Self {
         Self::with_initial_session(snapshot, None)
     }
     pub fn with_initial_session(snapshot: AggregateSnapshot, initial: Option<SessionKey>) -> Self {
+        let empty_claude =
+            crate::aggregate::aggregate(vec![]).expect("empty aggregate snapshot is valid");
+        Self::with_snapshots(snapshot, empty_claude, initial, false)
+    }
+    pub fn with_snapshots(
+        main_snapshot: AggregateSnapshot,
+        claude_snapshot: AggregateSnapshot,
+        initial: Option<SessionKey>,
+        start_in_claude: bool,
+    ) -> Self {
+        let (workspace, active_snapshot, active_initial, other_workspace) = if start_in_claude {
+            (
+                Workspace::Claude,
+                claude_snapshot,
+                initial,
+                WorkspaceState::new(main_snapshot, None),
+            )
+        } else {
+            (
+                Workspace::Main,
+                main_snapshot,
+                initial,
+                WorkspaceState::new(claude_snapshot, None),
+            )
+        };
         let mut app = Self {
-            snapshot,
+            workspace,
+            snapshot: active_snapshot,
             tab: ViewTab::Sessions,
             sort: SessionSort::LastUsed,
             focus: PaneFocus::Sessions,
@@ -270,7 +362,7 @@ impl App {
             visible_dates: Vec::new(),
             selected_date: None,
             session_list_state: ListState::default(),
-            selected_session: initial,
+            selected_session: active_initial,
             filtered_sessions: Vec::new(),
             model_rows: Vec::new(),
             model_list_state: ListState::default(),
@@ -292,9 +384,110 @@ impl App {
             sessions_state: TabState::new(PaneFocus::Sessions),
             dates_state: TabState::new(PaneFocus::Dates),
             models_state: TabState::new(PaneFocus::Models),
+            other_workspace,
         };
         app.rebuild_filter();
         app
+    }
+    pub fn is_claude_workspace(&self) -> bool {
+        self.workspace == Workspace::Claude
+    }
+    pub fn claude_session_count(&self) -> usize {
+        if self.workspace == Workspace::Claude {
+            self.snapshot.sessions.len()
+        } else {
+            self.other_workspace.snapshot.sessions.len()
+        }
+    }
+    pub fn switch_workspace(&mut self, target: Workspace) {
+        if self.workspace == target {
+            return;
+        }
+        self.save_tab();
+        std::mem::swap(&mut self.snapshot, &mut self.other_workspace.snapshot);
+        std::mem::swap(&mut self.tab, &mut self.other_workspace.tab);
+        std::mem::swap(&mut self.sort, &mut self.other_workspace.sort);
+        std::mem::swap(&mut self.focus, &mut self.other_workspace.focus);
+        std::mem::swap(
+            &mut self.client_filter,
+            &mut self.other_workspace.client_filter,
+        );
+        std::mem::swap(
+            &mut self.period_filter,
+            &mut self.other_workspace.period_filter,
+        );
+        std::mem::swap(
+            &mut self.pinned_session,
+            &mut self.other_workspace.pinned_session,
+        );
+        std::mem::swap(
+            &mut self.date_list_state,
+            &mut self.other_workspace.date_list_state,
+        );
+        std::mem::swap(
+            &mut self.selected_date,
+            &mut self.other_workspace.selected_date,
+        );
+        std::mem::swap(
+            &mut self.session_list_state,
+            &mut self.other_workspace.session_list_state,
+        );
+        std::mem::swap(
+            &mut self.selected_session,
+            &mut self.other_workspace.selected_session,
+        );
+        std::mem::swap(
+            &mut self.model_list_state,
+            &mut self.other_workspace.model_list_state,
+        );
+        std::mem::swap(
+            &mut self.selected_model,
+            &mut self.other_workspace.selected_model,
+        );
+        std::mem::swap(&mut self.model_sort, &mut self.other_workspace.model_sort);
+        std::mem::swap(
+            &mut self.detail_scroll,
+            &mut self.other_workspace.detail_scroll,
+        );
+        std::mem::swap(&mut self.breakdown, &mut self.other_workspace.breakdown);
+        std::mem::swap(&mut self.search, &mut self.other_workspace.search);
+        std::mem::swap(
+            &mut self.sessions_state,
+            &mut self.other_workspace.sessions_state,
+        );
+        std::mem::swap(&mut self.dates_state, &mut self.other_workspace.dates_state);
+        std::mem::swap(
+            &mut self.models_state,
+            &mut self.other_workspace.models_state,
+        );
+        self.workspace = target;
+        if self.workspace == Workspace::Claude {
+            self.client_filter = ClientScope::All;
+        }
+        self.period_input = PeriodInputState::default();
+        self.detail_total_lines = 0;
+        self.detail_viewport_height = 0;
+        self.detail_max_scroll = 0;
+        self.rebuild_filter();
+    }
+    pub fn switch_main_tab(&mut self, tab: ViewTab) {
+        if self.workspace != Workspace::Main {
+            self.switch_workspace(Workspace::Main);
+        }
+        self.switch_tab(tab);
+    }
+    pub fn open_claude_tab(&mut self) {
+        if self.workspace != Workspace::Claude {
+            self.switch_workspace(Workspace::Claude);
+        } else {
+            self.switch_tab(self.tab.next());
+        }
+    }
+    pub fn switch_claude_subview(&mut self, tab: ViewTab) {
+        if self.workspace != Workspace::Claude {
+            self.switch_workspace(Workspace::Claude);
+        }
+        self.switch_tab(tab);
     }
     pub fn selected_index(&self) -> Option<usize> {
         let key = self.selected_session.as_ref()?;
@@ -553,6 +746,9 @@ impl App {
         }
     }
     pub fn cycle_client_filter(&mut self) {
+        if self.workspace == Workspace::Claude {
+            return;
+        }
         self.client_filter = self.client_filter.next();
         self.detail_scroll = 0;
         self.rebuild_filter();
@@ -1213,6 +1409,24 @@ impl App {
         } else {
             self.footer_notice = Some(notices.join("; "));
         }
+    }
+    pub fn replace_snapshots(&mut self, snapshots: crate::cli::TuiSnapshots) {
+        let (active, inactive) = match self.workspace {
+            Workspace::Main => (snapshots.main, snapshots.claude),
+            Workspace::Claude => (snapshots.claude, snapshots.main),
+        };
+        self.other_workspace.snapshot = inactive;
+        if let Some(pin) = &self.other_workspace.pinned_session
+            && !self
+                .other_workspace
+                .snapshot
+                .sessions
+                .iter()
+                .any(|s| s.key == *pin)
+        {
+            self.other_workspace.pinned_session = None;
+        }
+        self.replace_snapshot(active);
     }
 }
 fn add_tokens(dst: &mut TokenStats, src: &TokenStats) {

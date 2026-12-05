@@ -65,70 +65,83 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, _mode
             ));
             spans.push(Span::styled(" · ", theme.muted_text()));
         }
-        let pairs: &[(&str, &str)] =
-            if app.tab == ViewTab::Models && (!has_filter || area.width >= 136) {
-                &[
-                    ("1-3", "tabs"),
-                    ("Tab", "pane"),
-                    ("jk", "move"),
-                    ("s", "sort"),
-                    ("c", "client"),
-                    ("f", "period"),
-                    ("n", "Nd"),
-                    ("/", "search"),
-                    ("v", "breakdown"),
-                    ("r", "reload"),
-                    ("?", "help"),
-                    ("q", "quit"),
-                ]
-            } else if app.tab == ViewTab::Dates && (!has_filter || area.width >= 136) {
-                &[
-                    ("1-3", "tabs"),
-                    ("Tab", "pane"),
-                    ("jk", "move"),
-                    ("[/]", "dates"),
-                    ("s", "sort"),
-                    ("c/f/n", "filter"),
-                    ("d/p", "pin"),
-                    ("/", "search"),
-                    ("v", "detail"),
-                    ("r", ""),
-                    ("?", ""),
-                    ("q", ""),
-                ]
-            } else if area.width >= 100 && (!has_filter || area.width >= 136) {
-                &[
-                    ("1-3", "tabs"),
-                    ("jk", "session"),
-                    ("d", "dates"),
-                    ("s", "sort"),
-                    ("c/f/n", "filter"),
-                    ("/", "search"),
-                    ("v", "breakdown"),
-                    ("r", "reload"),
-                    ("?", "help"),
-                    ("q", "quit"),
-                ]
-            } else if area.width >= 100 {
-                &[
-                    ("1-3", "tabs"),
-                    ("jk", "move"),
-                    ("s", "sort"),
-                    ("c/f/n", "filter"),
-                    ("v", "detail"),
-                    ("r", "reload"),
-                    ("?", "help"),
-                    ("q", "quit"),
-                ]
-            } else {
-                &[
-                    ("jk", ""),
-                    ("d", "dates"),
-                    ("c/f/n", "filter"),
-                    ("?", "help"),
-                    ("q", ""),
-                ]
-            };
+        let pairs: &[(&str, &str)] = if app.is_claude_workspace() && area.width >= 100 {
+            &[
+                ("1-3", "main"),
+                ("4", "view"),
+                ("Tab", "pane"),
+                ("jk", "move"),
+                ("s", "sort"),
+                ("f/n", "period"),
+                ("/", "search"),
+                ("v", "detail"),
+                ("r", "reload"),
+                ("?", "help"),
+                ("q", "quit"),
+            ]
+        } else if app.tab == ViewTab::Models && (!has_filter || area.width >= 136) {
+            &[
+                ("1-4", "tabs"),
+                ("Tab", "pane"),
+                ("jk", "move"),
+                ("s", "sort"),
+                ("c", "client"),
+                ("f", "period"),
+                ("n", "Nd"),
+                ("/", "search"),
+                ("v", "breakdown"),
+                ("r", "reload"),
+                ("?", "help"),
+                ("q", "quit"),
+            ]
+        } else if app.tab == ViewTab::Dates && (!has_filter || area.width >= 136) {
+            &[
+                ("1-4", "tabs"),
+                ("Tab", "pane"),
+                ("jk", "move"),
+                ("[/]", "dates"),
+                ("s", "sort"),
+                ("c/f/n", "filter"),
+                ("d/p", "pin"),
+                ("/", "search"),
+                ("v", "detail"),
+                ("r", ""),
+                ("?", ""),
+                ("q", ""),
+            ]
+        } else if area.width >= 100 && (!has_filter || area.width >= 136) {
+            &[
+                ("1-4", "tabs"),
+                ("jk", "session"),
+                ("d", "dates"),
+                ("s", "sort"),
+                ("c/f/n", "filter"),
+                ("/", "search"),
+                ("v", "breakdown"),
+                ("r", "reload"),
+                ("?", "help"),
+                ("q", "quit"),
+            ]
+        } else if area.width >= 100 {
+            &[
+                ("1-4", "tabs"),
+                ("jk", "move"),
+                ("s", "sort"),
+                ("c/f/n", "filter"),
+                ("v", "detail"),
+                ("r", "reload"),
+                ("?", "help"),
+                ("q", "quit"),
+            ]
+        } else {
+            &[
+                ("jk", ""),
+                ("4", "claude"),
+                ("f/n", "period"),
+                ("?", "help"),
+                ("q", ""),
+            ]
+        };
         push_hints(&mut spans, pairs, theme);
         Line::from(spans)
     };

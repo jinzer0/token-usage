@@ -18,7 +18,7 @@ use std::{collections::BTreeMap, path::PathBuf, thread};
 #[derive(Debug, Parser)]
 #[command(
     name = "token-usage",
-    about = "Summarize local Codex, GJC, and OpenCode token usage",
+    about = "Summarize local Codex, GJC, OpenCode, and isolated Claude token usage",
     version
 )]
 pub struct Cli {
@@ -38,6 +38,8 @@ pub struct Cli {
     #[arg(long, value_name = "FILE")]
     pub opencode_db: Option<PathBuf>,
     #[arg(long)]
+    pub claude_home: Option<PathBuf>,
+    #[arg(long)]
     pub today: bool,
     #[arg(long)]
     pub since: Option<String>,
@@ -47,25 +49,43 @@ pub struct Cli {
     pub group_by: Option<GroupBy>,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum ClientFilter {
     All,
     Codex,
     Gjc,
     Opencode,
+    Claude,
+}
+
+#[derive(Clone, Debug)]
+pub struct TuiSnapshots {
+    pub main: AggregateSnapshot,
+    pub claude: AggregateSnapshot,
 }
 
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
     validate(&cli)?;
-    let snapshot = build_snapshot(&cli)?;
     if cli.tui {
+        let snapshots = build_tui_snapshots(&cli)?;
+        let start_in_claude = cli.client == ClientFilter::Claude;
         let initial = match &cli.session {
-            Some(selector) => Some(resolve_session(&snapshot, selector)?.key.clone()),
+            Some(selector) => {
+                let target = if start_in_claude {
+                    &snapshots.claude
+                } else {
+                    &snapshots.main
+                };
+                Some(resolve_session(target, selector)?.key.clone())
+            }
             None => None,
         };
-        return crate::ui::run_with_initial(snapshot, initial, || build_snapshot(&cli));
+        return crate::ui::run_with_snapshots(snapshots, initial, start_in_claude, || {
+            build_tui_snapshots(&cli)
+        });
     }
+    let snapshot = build_snapshot(&cli)?;
     if cli.json {
         println!("{}", format::json::render(&snapshot)?);
         return Ok(());
@@ -97,6 +117,9 @@ pub fn validate(cli: &Cli) -> Result<()> {
 }
 
 pub fn build_snapshot(cli: &Cli) -> Result<AggregateSnapshot> {
+    if cli.client == ClientFilter::Claude {
+        return build_claude_snapshot(cli);
+    }
     let include_codex = matches!(cli.client, ClientFilter::All | ClientFilter::Codex);
     let include_gjc = matches!(cli.client, ClientFilter::All | ClientFilter::Gjc);
     let include_opencode = matches!(cli.client, ClientFilter::All | ClientFilter::Opencode);
@@ -173,7 +196,38 @@ pub fn build_snapshot(cli: &Cli) -> Result<AggregateSnapshot> {
             Ok(results)
         })?
     };
-    let options = AggregateOptions {
+    let options = build_aggregate_options(cli)?;
+    aggregate_with_options(results, &options)
+}
+
+pub fn build_claude_snapshot(cli: &Cli) -> Result<AggregateSnapshot> {
+    let result = match &cli.claude_home {
+        Some(path) => sources::claude::parse(path)?,
+        None => sources::claude::parse_roots(&sources::claude::default_roots())?,
+    };
+    let options = build_aggregate_options(cli)?;
+    aggregate_with_options(vec![result], &options)
+}
+
+pub fn build_tui_snapshots(cli: &Cli) -> Result<TuiSnapshots> {
+    if cli.client == ClientFilter::Claude {
+        let options = build_aggregate_options(cli)?;
+        let main = aggregate_with_options(vec![], &options)?;
+        let claude = build_claude_snapshot(cli)?;
+        return Ok(TuiSnapshots { main, claude });
+    }
+    thread::scope(|scope| -> Result<TuiSnapshots> {
+        let claude_handle = scope.spawn(|| build_claude_snapshot(cli));
+        let main = build_snapshot(cli)?;
+        let claude = claude_handle
+            .join()
+            .map_err(|_| anyhow::anyhow!("Claude parser thread panicked"))??;
+        Ok(TuiSnapshots { main, claude })
+    })
+}
+
+fn build_aggregate_options(cli: &Cli) -> Result<AggregateOptions> {
+    Ok(AggregateOptions {
         time_selection: time::build_selection(
             cli.today,
             cli.since.as_deref(),
@@ -181,8 +235,7 @@ pub fn build_snapshot(cli: &Cli) -> Result<AggregateSnapshot> {
             Local::now(),
         )?,
         group_by: cli.group_by,
-    };
-    aggregate_with_options(results, &options)
+    })
 }
 
 impl From<ClientFilter> for Option<Client> {
@@ -192,6 +245,7 @@ impl From<ClientFilter> for Option<Client> {
             ClientFilter::Codex => Some(Client::Codex),
             ClientFilter::Gjc => Some(Client::Gjc),
             ClientFilter::Opencode => Some(Client::OpenCode),
+            ClientFilter::Claude => Some(Client::Claude),
         }
     }
 }
@@ -292,5 +346,76 @@ mod tests {
         ])
         .unwrap();
         assert!(build_snapshot(&memory_cli).is_err());
+    }
+
+    #[test]
+    fn claude_is_excluded_from_all_and_isolated_in_tui_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_home = dir.path().join("codex-missing");
+        let gjc_home = dir.path().join("gjc");
+        let opencode_db = dir.path().join("opencode-missing.db");
+        let claude_home = dir.path().join("claude");
+
+        std::fs::create_dir_all(&gjc_home).unwrap();
+        std::fs::write(
+            gjc_home.join("gjc-sess.jsonl"),
+            r#"{"type":"assistant","sessionId":"g1","timestamp":"2026-03-11T10:00:00Z","message":{"id":"gm1","role":"assistant","model":"gpt-gjc","usage":{"input_tokens":100,"output_tokens":50,"total_tokens":150}}}"#,
+        )
+        .unwrap();
+
+        let claude_proj = claude_home.join("projects").join("-Users-dev-app");
+        std::fs::create_dir_all(&claude_proj).unwrap();
+        std::fs::write(
+            claude_proj.join("c1.jsonl"),
+            r#"{"type":"assistant","sessionId":"c1","cwd":"/Users/dev/app","timestamp":"2026-03-11T11:00:00Z","requestId":"req_1","message":{"id":"cm1","role":"assistant","model":"claude-sonnet-4-5-20250929","usage":{"input_tokens":200,"cache_read_input_tokens":300,"cache_creation_input_tokens":100,"output_tokens":40}}}"#,
+        )
+        .unwrap();
+
+        // --client all MUST NOT include Claude
+        let all_cli = Cli::try_parse_from([
+            "token-usage",
+            "--client",
+            "all",
+            "--codex-home",
+            codex_home.to_str().unwrap(),
+            "--gjc-home",
+            gjc_home.to_str().unwrap(),
+            "--opencode-db",
+            opencode_db.to_str().unwrap(),
+            "--claude-home",
+            claude_home.to_str().unwrap(),
+        ])
+        .unwrap();
+        let all_snap = build_snapshot(&all_cli).unwrap();
+        assert_eq!(all_snap.sessions.len(), 1);
+        assert_eq!(all_snap.sessions[0].key.client, Client::Gjc);
+        assert_eq!(all_snap.totals.total_tokens, 150);
+
+        // --client claude MUST include ONLY Claude
+        let claude_cli = Cli::try_parse_from([
+            "token-usage",
+            "--client",
+            "claude",
+            "--codex-home",
+            codex_home.to_str().unwrap(),
+            "--gjc-home",
+            gjc_home.to_str().unwrap(),
+            "--opencode-db",
+            opencode_db.to_str().unwrap(),
+            "--claude-home",
+            claude_home.to_str().unwrap(),
+        ])
+        .unwrap();
+        let claude_snap = build_snapshot(&claude_cli).unwrap();
+        assert_eq!(claude_snap.sessions.len(), 1);
+        assert_eq!(claude_snap.sessions[0].key.client, Client::Claude);
+        assert_eq!(claude_snap.totals.total_tokens, 640);
+
+        // build_tui_snapshots keeps main and claude completely separate
+        let tui_snaps = build_tui_snapshots(&all_cli).unwrap();
+        assert_eq!(tui_snaps.main.sessions.len(), 1);
+        assert_eq!(tui_snaps.main.totals.total_tokens, 150);
+        assert_eq!(tui_snaps.claude.sessions.len(), 1);
+        assert_eq!(tui_snaps.claude.totals.total_tokens, 640);
     }
 }

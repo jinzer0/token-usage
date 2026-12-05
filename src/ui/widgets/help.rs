@@ -12,6 +12,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         vec![
             group_header(theme, "Navigation"),
             hint(theme, "1 / 2 / 3", "Sessions / Dates tabs / Models"),
+            hint(theme, "4", "Claude isolated tab (press again for subviews)"),
             hint(theme, "Tab / ←→", "focus pane; j/k or ↑↓ move"),
             hint(theme, "g / G", "first / last item; PgUp/PgDn page"),
             hint(theme, "[ / ]", "date; Δ versus previous usage day"),
@@ -36,7 +37,11 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         ]
     } else {
         vec![
-            hint(theme, "1 / 2 / 3", "Sessions / Dates tabs / Models"),
+            hint(
+                theme,
+                "1 / 2 / 3 / 4",
+                "Sessions / Dates tabs / Models / Claude",
+            ),
             hint(theme, "Tab / ←→", "focus pane; j/k ↑↓ g/G move"),
             hint(theme, "[ / ]", "date; Δ versus previous usage day"),
             hint(
