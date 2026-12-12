@@ -1,10 +1,11 @@
 use super::{
     app::{App, PaneFocus, SearchMode, ViewTab},
     layout,
+    widgets::header::{self, TabTarget},
 };
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 
 #[cfg(test)]
 pub fn handle_key<F>(app: &mut App, key: KeyEvent, reload: &mut F) -> Result<bool>
@@ -143,27 +144,13 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent, area: Rect) {
             }
         }
         MouseEventKind::Down(MouseButton::Left) => {
-            if contains(l.header, col, row) && row == l.header.y {
-                let rel_x = col.saturating_sub(l.header.x);
-                if (14..26).contains(&rel_x) {
-                    app.switch_main_tab(ViewTab::Sessions);
-                } else if (27..36).contains(&rel_x) {
-                    app.switch_main_tab(ViewTab::Dates);
-                } else if (37..47).contains(&rel_x) {
-                    app.switch_main_tab(ViewTab::Models);
-                } else if (50..60).contains(&rel_x) {
-                    app.open_claude_tab();
-                }
-                return;
-            }
-            if app.is_claude_workspace() && contains(l.header, col, row) && row == l.header.y + 1 {
-                let rel_x = col.saturating_sub(l.header.x);
-                if (11..19).contains(&rel_x) {
-                    app.switch_claude_subview(ViewTab::Sessions);
-                } else if (22..27).contains(&rel_x) {
-                    app.switch_claude_subview(ViewTab::Dates);
-                } else if (30..36).contains(&rel_x) {
-                    app.switch_claude_subview(ViewTab::Models);
+            let position = Position::new(col, row);
+            if l.header.contains(position) {
+                match header::tab_at(l.header, position, app.is_claude_workspace()) {
+                    Some(TabTarget::Main(tab)) => app.switch_main_tab(tab),
+                    Some(TabTarget::Claude) => app.open_claude_tab(),
+                    Some(TabTarget::ClaudeSubview(tab)) => app.switch_claude_subview(tab),
+                    None => {}
                 }
                 return;
             }
@@ -263,6 +250,73 @@ fn date_row_at(app: &App, rel_y: usize, inner_width: usize) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::ui::app::{ClientScope, PeriodFilter, SessionSort, daily_test_snapshot};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn click_rendered_label(app: &mut App, width: u16, row: u16, label: &str) {
+        let mut terminal = Terminal::new(TestBackend::new(width, 16)).unwrap();
+        let area = terminal
+            .draw(|frame| crate::ui::widgets::render(frame, app))
+            .unwrap()
+            .area;
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..width).map(|x| buffer[(x, row)].symbol()).collect();
+        let start = text
+            .find(label)
+            .unwrap_or_else(|| panic!("missing {label:?} at {width} columns: {text:?}"));
+        let last_label_cell = crate::ui::format::display_width(&text[..start + label.len()]) - 1;
+        handle_mouse(
+            app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: u16::try_from(last_label_cell).unwrap(),
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            area,
+        );
+    }
+
+    #[test]
+    fn rendered_header_labels_route_clicks_and_separators_do_not() {
+        for (width, sessions, models, submodels) in [
+            (40, "1 Sess", "3 Mods", "Mods"),
+            (80, "1 Sessions", "3 Models", "Models"),
+        ] {
+            let mut app = App::new(daily_test_snapshot([true; 3]));
+            click_rendered_label(&mut app, width, 0, "│");
+            assert!(!app.is_claude_workspace());
+            assert_eq!(app.tab, ViewTab::Sessions);
+            click_rendered_label(&mut app, width, 0, "4 Claude");
+            assert!(app.is_claude_workspace());
+            click_rendered_label(&mut app, width, 1, "·");
+            assert_eq!(app.tab, ViewTab::Sessions);
+            click_rendered_label(&mut app, width, 0, sessions);
+            assert!(!app.is_claude_workspace());
+            assert_eq!(app.tab, ViewTab::Sessions);
+            click_rendered_label(&mut app, width, 0, "2 Dates");
+            assert_eq!(app.tab, ViewTab::Dates);
+
+            app.switch_main_tab(ViewTab::Sessions);
+            click_rendered_label(&mut app, width, 0, models);
+            assert_eq!(app.tab, ViewTab::Models);
+
+            app.switch_main_tab(ViewTab::Sessions);
+            app.open_claude_tab();
+            click_rendered_label(&mut app, width, 1, submodels);
+            assert!(app.is_claude_workspace());
+            assert_eq!(app.tab, ViewTab::Models);
+            if width == 80 {
+                click_rendered_label(&mut app, width, 1, "Sessions");
+                assert_eq!(app.tab, ViewTab::Sessions);
+            } else {
+                app.switch_claude_subview(ViewTab::Sessions);
+            }
+            click_rendered_label(&mut app, width, 1, "Dates");
+            assert!(app.is_claude_workspace());
+            assert_eq!(app.tab, ViewTab::Dates);
+        }
+    }
+
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }

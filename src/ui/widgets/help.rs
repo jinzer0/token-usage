@@ -1,4 +1,4 @@
-use crate::ui::theme::Theme;
+use crate::ui::{format, theme::Theme};
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -7,8 +7,10 @@ use ratatui::{
 };
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
-    let grouped = area.height >= 22;
-    let lines = if grouped {
+    let width = usize::from(area.width.min(72).saturating_sub(2));
+    let height = usize::from(area.height.saturating_sub(2));
+    let roomy = width >= 62;
+    let mut lines = if roomy && height >= 20 {
         vec![
             group_header(theme, "Navigation"),
             hint(theme, "1 / 2 / 3", "Sessions / Dates tabs / Models"),
@@ -33,29 +35,59 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
             group_header(theme, "General"),
             hint(theme, "r", "reload (mouse click/wheel supported)"),
             hint(theme, "q / Ctrl+C", "quit (Esc clears active search first)"),
-            hint(theme, "? / Esc / q", "close help"),
         ]
     } else {
+        let compact = |key, short, full| hint(theme, key, if roomy { full } else { short });
         vec![
-            hint(
-                theme,
-                "1 / 2 / 3 / 4",
+            group_header(theme, "Navigation"),
+            compact(
+                "1/2/3/4",
+                "Sess/Date/Model/Claude",
                 "Sessions / Dates tabs / Models / Claude",
             ),
-            hint(theme, "Tab / ←→", "focus pane; j/k ↑↓ g/G move"),
-            hint(theme, "[ / ]", "date; Δ versus previous usage day"),
-            hint(
-                theme,
+            compact(
+                "Tab / j/k",
+                "focus pane / move",
+                "focus pane / move (also ↑↓)",
+            ),
+            compact(
+                "[ / ]",
+                "previous / next date",
+                "date; Δ versus previous usage day",
+            ),
+            group_header(theme, "Actions & Filters"),
+            compact(
                 "c / f / s",
+                "client / period / sort",
                 "client / period / sort (selected day in Dates)",
             ),
+            hint(theme, "/", "search sessions"),
             hint(theme, "F / n", "custom N days filter"),
-            hint(theme, "d / p / /", "pinned dates / pin / search"),
-            hint(theme, "J/K / v", "scroll detail / toggle breakdown"),
-            hint(theme, "r / Ctrl+C", "reload / quit (Esc clears search)"),
-            hint(theme, "? / Esc / q", "close help"),
+            compact(
+                "d / p",
+                "pinned dates / pin",
+                "open pinned dates / toggle session pin",
+            ),
+            compact(
+                "J/K / v",
+                "scroll / breakdown",
+                "scroll detail / toggle breakdown",
+            ),
+            hint(theme, "r / Ctrl+C", "reload / quit"),
         ]
     };
+
+    lines.retain(|line| {
+        line.spans
+            .iter()
+            .map(|span| format::display_width(&span.content))
+            .sum::<usize>()
+            <= width
+    });
+    lines.truncate(height.saturating_sub(1));
+    if height > 0 {
+        lines.push(hint(theme, "? / Esc / q", "close help"));
+    }
 
     let popup = centered(area, 72, lines.len().saturating_add(2) as u16);
     let border_style = theme.border_focused();
@@ -78,7 +110,7 @@ fn group_header(theme: &Theme, title: &'static str) -> Line<'static> {
 fn hint(theme: &Theme, key: &'static str, label: &'static str) -> Line<'static> {
     Line::from(vec![
         Span::raw("  "),
-        Span::styled(format!("{key:<12}"), theme.key_hint()),
+        Span::styled(format!("{key:<12} "), theme.key_hint()),
         Span::styled(label, theme.primary_text()),
     ])
 }
@@ -109,6 +141,25 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn minimum_size_help_shows_complete_groups_and_close_hint() {
+        let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        terminal
+            .draw(|frame| render(frame, frame.area(), &Theme::default()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        for (row, expected) in [
+            (1, "Navigation"),
+            (3, "focus pane / move"),
+            (5, "Actions & Filters"),
+            (7, "search sessions"),
+            (8, "close help"),
+        ] {
+            let line: String = (0..40).map(|x| buffer[(x, row)].symbol()).collect();
+            assert!(line.contains(expected), "missing {expected}: {line}");
+        }
+    }
 
     #[test]
     fn help_shows_grouped_headers_when_tall_and_fits_minimum_height() {

@@ -1,6 +1,6 @@
 mod date_list;
 mod footer;
-mod header;
+pub(super) mod header;
 mod help;
 mod models_view;
 mod session_detail;
@@ -35,16 +35,19 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
     if layout.mode == layout::LayoutMode::TooSmall {
         let message = match app.tab {
             ViewTab::Dates => {
-                "Enlarge terminal for Dates\nMinimum: 110x12 (three panes)\n1 Sessions · 3 Models · q quit"
+                "Enlarge terminal for Dates\nMinimum: 110x12 (three panes)\n1 Sessions · ? help · q quit"
             }
             ViewTab::Models => {
-                "Enlarge terminal for Models\nMinimum: 80x14\n3 Models needs 80x14 · 1 Sessions · q quit"
+                "Enlarge terminal for Models\n3 Models needs 80x14\n1 Sessions · ? help · q quit"
             }
-            ViewTab::Sessions => {
-                "Enlarge terminal\nMinimum: 40x10\n2 Dates needs 110x12 · 3 Models needs 80x14 · q quit"
-            }
+            ViewTab::Sessions => "Enlarge terminal\nMinimum: 40x10\nq quit",
         };
         frame.render_widget(Paragraph::new(message), area);
+        if app.help_visible
+            && layout::mode_for(area.width, area.height) != layout::LayoutMode::TooSmall
+        {
+            help::render(frame, area, &theme);
+        }
         return;
     }
     header::render(frame, layout.header, app, &theme);
@@ -373,6 +376,12 @@ mod tests {
 
         let too_small = screen(&draw(&mut app, 79, 14));
         assert!(too_small.contains("3 Models needs 80x14"));
+        let too_small = screen(&draw(&mut app, 40, 12));
+        assert!(too_small.contains("1 Sessions · ? help · q quit"));
+        app.help_visible = true;
+        let help = screen(&draw(&mut app, 40, 12));
+        assert!(help.contains("close help"));
+        app.help_visible = false;
 
         let text = screen(&draw(&mut app, 120, 30));
         for expected in [

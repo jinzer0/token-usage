@@ -11,163 +11,219 @@ use ratatui::{
     widgets::Paragraph,
 };
 
+const GLOBAL: [(&str, &str); 2] = [("?", "help"), ("q", "quit")];
+const SEPARATOR: &str = " · ";
+
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, _mode: LayoutMode) {
-    let line = if app.period_input.editing {
-        let mut spans = vec![
+    let width = usize::from(area.width);
+    let (prefix, text, suffix, keys) = if app.period_input.editing {
+        (
             Span::styled(" Days (N): ", theme.hint_key()),
-            Span::styled(app.period_input.query.clone(), theme.primary_text()),
-            Span::raw("  "),
-        ];
-        push_hints(&mut spans, &[("Enter", "apply"), ("Esc", "cancel")], theme);
-        Line::from(spans)
+            Span::styled(app.period_input.query.as_str(), theme.primary_text()),
+            "",
+            [("Enter", "apply"), ("Esc", "cancel")].as_slice(),
+        )
     } else if app.search.mode == SearchMode::Editing {
-        let mut spans = vec![
+        (
             Span::styled(" Search: ", theme.hint_key()),
-            Span::styled(app.search.query.clone(), theme.primary_text()),
-            Span::raw("  "),
-        ];
-        push_hints(&mut spans, &[("Enter", "accept"), ("Esc", "cancel")], theme);
-        Line::from(spans)
+            Span::styled(app.search.query.as_str(), theme.primary_text()),
+            "",
+            [("Enter", "accept"), ("Esc", "cancel")].as_slice(),
+        )
     } else if let Some(error) = &app.footer_error {
-        let mut spans = vec![Span::styled(" ERROR ", theme.error())];
-        push_hints(&mut spans, &[("r", "retry"), ("q", "quit")], theme);
-        spans.push(Span::styled(" · ", theme.muted_text()));
-        spans.push(Span::styled(error.clone(), theme.error()));
-        Line::from(spans)
+        (
+            Span::styled(" ERROR ", theme.error()),
+            Span::styled(error.as_str(), theme.error()),
+            "",
+            [("r", "retry"), GLOBAL[0], GLOBAL[1]].as_slice(),
+        )
     } else if let Some(notice) = &app.footer_notice {
-        let hints_text = "  r reload · ? help · q quit";
-        let mut spans = vec![
+        (
             Span::raw(" "),
+            Span::styled(notice.as_str(), theme.muted_text()),
+            "",
+            [("r", "reload"), GLOBAL[0], GLOBAL[1]].as_slice(),
+        )
+    } else if app.search.mode == SearchMode::Confirmed && !app.search.query.is_empty() {
+        (
             Span::styled(
-                format::truncate_ellipsis(
-                    notice,
-                    area.width
-                        .saturating_sub(format::display_width(hints_text) as u16 + 1)
-                        as usize,
-                ),
-                theme.muted_text(),
-            ),
-            Span::raw("  "),
-        ];
-        push_hints(
-            &mut spans,
-            &[("r", "reload"), ("?", "help"), ("q", "quit")],
-            theme,
-        );
-        Line::from(spans)
-    } else {
-        let has_filter = app.search.mode == SearchMode::Confirmed && !app.search.query.is_empty();
-        let mut spans = vec![Span::raw(" ")];
-        if has_filter {
-            spans.push(Span::styled(
-                format!("Filter: /{} (Esc clear)", app.search.query),
+                if width < 44 { " /" } else { " Filter: /" },
                 theme.hint_key(),
-            ));
-            spans.push(Span::styled(" · ", theme.muted_text()));
-        }
-        let pairs: &[(&str, &str)] = if app.is_claude_workspace() && area.width >= 100 {
+            ),
+            Span::styled(app.search.query.as_str(), theme.hint_key()),
+            " (Esc clear)",
+            GLOBAL.as_slice(),
+        )
+    } else {
+        let contextual: &[(&str, &str)] = if app.is_claude_workspace() {
             &[
-                ("1-3", "main"),
                 ("4", "view"),
-                ("Tab", "pane"),
                 ("jk", "move"),
-                ("s", "sort"),
+                ("1-3", "main"),
+                ("Tab", "pane"),
+                ("/", "search"),
                 ("f/n", "period"),
-                ("/", "search"),
+                ("s", "sort"),
                 ("v", "detail"),
                 ("r", "reload"),
-                ("?", "help"),
-                ("q", "quit"),
-            ]
-        } else if app.tab == ViewTab::Models && (!has_filter || area.width >= 136) {
-            &[
-                ("1-4", "tabs"),
-                ("Tab", "pane"),
-                ("jk", "move"),
-                ("s", "sort"),
-                ("c", "client"),
-                ("f", "period"),
-                ("n", "Nd"),
-                ("/", "search"),
-                ("v", "breakdown"),
-                ("r", "reload"),
-                ("?", "help"),
-                ("q", "quit"),
-            ]
-        } else if app.tab == ViewTab::Dates && (!has_filter || area.width >= 136) {
-            &[
-                ("1-4", "tabs"),
-                ("Tab", "pane"),
-                ("jk", "move"),
-                ("[/]", "dates"),
-                ("s", "sort"),
-                ("c/f/n", "filter"),
-                ("d/p", "pin"),
-                ("/", "search"),
-                ("v", "detail"),
-                ("r", ""),
-                ("?", ""),
-                ("q", ""),
-            ]
-        } else if area.width >= 100 && (!has_filter || area.width >= 136) {
-            &[
-                ("1-4", "tabs"),
-                ("jk", "session"),
-                ("d", "dates"),
-                ("s", "sort"),
-                ("c/f/n", "filter"),
-                ("/", "search"),
-                ("v", "breakdown"),
-                ("r", "reload"),
-                ("?", "help"),
-                ("q", "quit"),
-            ]
-        } else if area.width >= 100 {
-            &[
-                ("1-4", "tabs"),
-                ("jk", "move"),
-                ("s", "sort"),
-                ("c/f/n", "filter"),
-                ("v", "detail"),
-                ("r", "reload"),
-                ("?", "help"),
-                ("q", "quit"),
             ]
         } else {
-            &[
-                ("jk", ""),
-                ("4", "claude"),
-                ("f/n", "period"),
-                ("?", "help"),
-                ("q", ""),
-            ]
+            match app.tab {
+                ViewTab::Sessions => &[
+                    ("jk", "move"),
+                    ("/", "search"),
+                    ("1-4", "tabs"),
+                    ("s", "sort"),
+                    ("c/f/n", "filter"),
+                    ("d/p", "dates/pin"),
+                    ("v", "breakdown"),
+                    ("r", "reload"),
+                ],
+                ViewTab::Dates => &[
+                    ("[/]", "dates"),
+                    ("jk", "move"),
+                    ("Tab", "pane"),
+                    ("1-4", "tabs"),
+                    ("/", "search"),
+                    ("s", "sort"),
+                    ("c/f/n", "filter"),
+                    ("d/p", "dates/pin"),
+                    ("v", "breakdown"),
+                    ("r", "reload"),
+                ],
+                ViewTab::Models => &[
+                    ("jk", "move"),
+                    ("Tab", "pane"),
+                    ("1-4", "tabs"),
+                    ("s", "sort"),
+                    ("c/f/n", "filter"),
+                    ("/", "search"),
+                    ("v", "breakdown"),
+                    ("r", "reload"),
+                ],
+            }
         };
-        push_hints(&mut spans, pairs, theme);
-        Line::from(spans)
+        let hints = fit_hints(
+            GLOBAL.iter().chain(contextual),
+            width.saturating_sub(1),
+            theme,
+        );
+        let line = Line::from(
+            std::iter::once(Span::raw(" "))
+                .chain(hints)
+                .collect::<Vec<_>>(),
+        );
+        frame.render_widget(Paragraph::new(line), area);
+        return;
     };
-    frame.render_widget(Paragraph::new(line), area);
+
+    let fixed_width = format::display_width(&prefix.content) + format::display_width(suffix);
+    let gap = if app.period_input.editing || app.search.mode == SearchMode::Editing {
+        " "
+    } else {
+        SEPARATOR
+    };
+    let available = width.saturating_sub(fixed_width + format::display_width(gap));
+    let hints = fit_hints(keys.iter(), available, theme);
+    let hint_width: usize = hints
+        .iter()
+        .map(|span| format::display_width(&span.content))
+        .sum();
+    let preview = format::truncate_ellipsis(&text.content, available.saturating_sub(hint_width));
+    let mut spans = vec![
+        prefix,
+        Span::styled(preview, text.style),
+        Span::styled(suffix, text.style),
+    ];
+    if !hints.is_empty() {
+        spans.push(Span::styled(gap, theme.muted_text()));
+        spans.extend(hints);
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn push_hints(
-    spans: &mut Vec<Span<'static>>,
-    pairs: &[(&'static str, &'static str)],
+fn fit_hints<'a>(
+    pairs: impl IntoIterator<Item = &'a (&'static str, &'static str)>,
+    mut width: usize,
     theme: &Theme,
-) {
-    for (idx, (key, label)) in pairs.iter().enumerate() {
-        if idx > 0 {
-            spans.push(Span::styled(" · ", theme.muted_text()));
+) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for &(key, label) in pairs {
+        let separator_width = if spans.is_empty() {
+            0
+        } else {
+            format::display_width(SEPARATOR)
+        };
+        let group_width =
+            separator_width + format::display_width(key) + 1 + format::display_width(label);
+        if group_width > width {
+            break;
         }
-        spans.push(Span::styled(*key, theme.hint_key()));
-        if !label.is_empty() {
-            spans.push(Span::styled(format!(" {label}"), theme.hint_desc()));
+        width -= group_width;
+        if separator_width > 0 {
+            spans.push(Span::styled(SEPARATOR, theme.muted_text()));
         }
+        spans.push(Span::styled(key, theme.hint_key()));
+        spans.push(Span::styled(format!(" {label}"), theme.hint_desc()));
     }
+    spans
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    fn draw(terminal: &mut Terminal<TestBackend>, app: &App, mode: LayoutMode) -> String {
+        terminal
+            .draw(|frame| render(frame, frame.area(), app, &Theme::default(), mode))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn minimum_width_footer_keeps_controls_when_status_text_runs_long() {
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
+        let mut terminal = Terminal::new(TestBackend::new(40, 1)).unwrap();
+        let mut check = |app: &App, expected: &[&str]| {
+            let row = draw(&mut terminal, app, LayoutMode::Narrow);
+            for hint in expected {
+                assert!(row.contains(hint), "missing {hint}: {row}");
+            }
+            if app.footer_error.is_some() {
+                assert_eq!(terminal.backend().buffer()[(1, 0)].fg, Color::Red);
+            }
+            row
+        };
+
+        check(&app, &["? help", "q quit", "jk move", "/ search"]);
+        app.start_search();
+        for ch in "界".repeat(40).chars() {
+            app.push_search_char(ch);
+        }
+        let editing = check(&app, &["Search:", "…", "Enter accept", "Esc cancel"]);
+        assert!(!editing.contains("? help") && !editing.contains("q quit"));
+        app.confirm_search();
+        check(&app, &["… (Esc clear)", "? help", "q quit"]);
+
+        app.footer_notice = Some("Reloaded a very large snapshot".repeat(4));
+        check(&app, &["…", "r reload", "? help", "q quit"]);
+        app.footer_error = Some("Reload failed while reading the snapshot".repeat(4));
+        check(&app, &["ERROR", "…", "r retry", "? help", "q quit"]);
+
+        app.footer_error = None;
+        app.start_period_input();
+        for digit in "1234".chars() {
+            app.push_period_digit(digit);
+        }
+        check(&app, &["Days (N): 1234", "Enter apply", "Esc cancel"]);
+    }
 
     #[test]
     fn confirmed_search_shows_filter_badge_and_split_hint_styles() {
@@ -177,19 +233,8 @@ mod tests {
         app.push_search_char('j');
         app.confirm_search();
         let mut terminal = Terminal::new(TestBackend::new(110, 1)).unwrap();
-        terminal
-            .draw(|frame| {
-                render(
-                    frame,
-                    frame.area(),
-                    &app,
-                    &Theme::default(),
-                    LayoutMode::Wide,
-                )
-            })
-            .unwrap();
+        let row = draw(&mut terminal, &app, LayoutMode::Wide);
         let buf = terminal.backend().buffer();
-        let row: String = (0..110).map(|x| buf[(x, 0)].symbol()).collect();
         assert!(row.contains("Filter: /gj (Esc clear)"));
         let byte_pos = row.find("q quit").unwrap();
         let q_col = row[..byte_pos].chars().count() as u16;
@@ -204,19 +249,7 @@ mod tests {
         app.push_period_digit('1');
         app.push_period_digit('4');
         let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
-        terminal
-            .draw(|frame| {
-                render(
-                    frame,
-                    frame.area(),
-                    &app,
-                    &Theme::default(),
-                    LayoutMode::Wide,
-                )
-            })
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let row: String = (0..80).map(|x| buf[(x, 0)].symbol()).collect();
+        let row = draw(&mut terminal, &app, LayoutMode::Wide);
         assert!(row.contains("Days (N): 14"), "row: {row}");
         assert!(row.contains("Enter apply"), "row: {row}");
         assert!(row.contains("Esc cancel"), "row: {row}");
