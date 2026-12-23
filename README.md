@@ -32,8 +32,8 @@ token-usage --version
 예:
 
 ```bash
-curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.7.0/token-usage-v0.7.0-aarch64-apple-darwin.tar.gz
-tar -xzf token-usage-v0.7.0-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.8.0/token-usage-v0.8.0-aarch64-apple-darwin.tar.gz
+tar -xzf token-usage-v0.8.0-aarch64-apple-darwin.tar.gz
 mkdir -p ~/.local/bin
 mv token-usage ~/.local/bin/
 token-usage --version
@@ -351,6 +351,12 @@ cargo test
 
 - `.github/workflows/ci.yml`: PR/main push에서 fmt, clippy, test 실행
 - `.github/workflows/release.yml`: `v*` tag push 시 release archive와 `SHA256SUMS` 생성
+
+### 0.8.0 변경 사항
+
+- TUI 내비게이션·상태 표시 및 화면별 반응형 레이아웃 개편 (`1 Sessions` 40×10 이상 지원, `2 Dates` 상단 7일 요약/가로 3열 자동 전환, `3 Models` 110×20 이상 좌측 탭 메뉴 전환)
+- `Sessions`·`Models` 상세 패널 상단 최대 7일 일별 사용량 차트(`charts.rs`), 모델 비중 막대 및 `Models` 화면 모델명 검색 추가
+- `unicode-segmentation` 기반 텍스트 폭·자르기 처리 개선 및 Codex 0.180 로그 호환 검증
 
 ### 0.7.0 변경 사항
 
