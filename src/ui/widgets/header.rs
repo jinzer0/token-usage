@@ -38,7 +38,7 @@ use ViewTab::{Dates, Models, Sessions};
 type Segment = (Role, &'static str, &'static str);
 
 const TOP: &[Segment] = &[
-    (Title, " token-usage ", "usage"),
+    (Title, " ▟▙ token-usage ", "usage"),
     (Separator, " ", " "),
     (Tab(Main(Sessions)), " 1 Sessions ", "1 Sess"),
     (Separator, " ", "  "),
@@ -75,9 +75,25 @@ pub(in crate::ui) fn tab_at(area: Rect, position: Position, in_claude: bool) -> 
     if !area.contains(position) {
         return None;
     }
-    let col = usize::from(position.x - area.x);
+    navigation_at(
+        area.width,
+        position.x - area.x,
+        position.y - area.y,
+        in_claude,
+    )
+}
+
+pub(in crate::ui) fn subtab_at(area: Rect, position: Position) -> Option<TabTarget> {
+    if !area.contains(position) {
+        return None;
+    }
+    navigation_at(area.width, position.x - area.x, 1, true)
+}
+
+fn navigation_at(width: u16, col: u16, row: u16, in_claude: bool) -> Option<TabTarget> {
+    let col = usize::from(col);
     let mut start = 0;
-    for (role, label) in navigation(area.width, position.y - area.y, in_claude) {
+    for (role, label) in navigation(width, row, in_claude) {
         let end = start + Span::raw(label).width();
         if col < end {
             return match role {
@@ -95,7 +111,7 @@ fn navigation_line(width: u16, row: u16, app: &App, theme: &Theme) -> Vec<Span<'
     navigation(width, row, in_claude)
         .map(|(role, label)| {
             let style = match role {
-                Role::Title => theme.title(),
+                Role::Title => theme.key_hint(),
                 Role::Separator => theme.muted_text(),
                 Role::Workspace => theme.tab_claude_active(),
                 Tab(Main(tab)) if !in_claude && tab == app.tab => theme.tab_active(),
@@ -106,6 +122,49 @@ fn navigation_line(width: u16, row: u16, app: &App, theme: &Theme) -> Vec<Span<'
             Span::styled(label, style)
         })
         .collect()
+}
+
+const RAIL_ITEMS: [(u16, TabTarget, &str); 4] = [
+    (3, Main(Sessions), " 1 Sessions "),
+    (5, Main(Dates), " 2 Dates    "),
+    (7, Main(Models), " 3 Models   "),
+    (9, Claude, " 4 Claude   "),
+];
+
+pub(in crate::ui) fn rail_at(area: Rect, position: Position) -> Option<TabTarget> {
+    if !area.contains(position) {
+        return None;
+    }
+    RAIL_ITEMS.iter().find_map(|&(y, target, label)| {
+        let x = position.x - area.x;
+        (y == position.y - area.y && x >= 2 && x < 2 + label.len() as u16).then_some(target)
+    })
+}
+
+pub fn render_rail(frame: &mut Frame<'_>, rail: Rect, header: Rect, app: &App, theme: &Theme) {
+    frame.buffer_mut().set_style(rail, theme.band());
+    let mut lines = vec![Line::default(); rail.height as usize];
+    lines[0] = Line::from(vec![
+        Span::styled("  ▟▙ ", theme.key_hint()),
+        Span::styled("usage", theme.title()),
+    ]);
+    for (y, target, label) in RAIL_ITEMS {
+        let style = match target {
+            Claude if app.is_claude_workspace() => theme.tab_claude_active(),
+            Main(tab) if tab == app.tab && !app.is_claude_workspace() => theme.tab_active(),
+            _ => theme.tab_inactive(),
+        };
+        lines[y as usize] = Line::from(vec![Span::raw("  "), Span::styled(label, style)]);
+    }
+    lines[rail.height as usize - 2] = Line::styled(
+        concat!("  v", env!("CARGO_PKG_VERSION")),
+        theme.muted_text(),
+    );
+    frame.render_widget(Paragraph::new(lines), rail);
+    frame.render_widget(
+        Line::from(summary_line(header.width, app, theme)).style(theme.band()),
+        header,
+    );
 }
 
 struct HeaderLine {
@@ -158,9 +217,14 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
         let text = format!("   refreshed {refreshed}");
         tabs.append(Span::styled(text, theme.muted_text()));
     }
+    let version = concat!("v", env!("CARGO_PKG_VERSION"), " ");
+    if tabs.room > version.len() {
+        tabs.append(Span::raw(" ".repeat(tabs.room - version.len())));
+        tabs.append(Span::styled(version, theme.muted_text()));
+    }
     let lines = vec![
         Line::from(tabs.spans),
-        Line::from(summary_line(width, app, theme)),
+        Line::from(summary_line(width, app, theme)).style(theme.band()),
     ];
     frame.render_widget(Paragraph::new(lines), area);
 }
@@ -234,6 +298,17 @@ fn summary_line(width: u16, app: &App, theme: &Theme) -> Vec<Span<'static>> {
         summary.append(Span::raw(" "));
         summary.append(badge);
     }
+    if app.tab == ViewTab::Sessions && app.search.query.is_empty() {
+        summary.append(Span::styled(
+            format!("   {} models", app.model_rows.len()),
+            theme.header(),
+        ));
+        if !app.trend_points.is_empty() && summary.room >= 14 {
+            let points = &app.trend_points[app.trend_points.len().saturating_sub(7)..];
+            let trend = super::charts::spark(&points.iter().map(|p| p.tokens).collect::<Vec<_>>());
+            summary.append(Span::styled(format!("   {trend}"), theme.bar_full()));
+        }
+    }
     if app.tab == ViewTab::Dates {
         if let Some(pos) = app.selected_date_position()
             && let Some(date_index) = app.visible_dates.get(pos).copied()
@@ -304,9 +379,9 @@ mod tests {
             .unwrap();
         let buf = terminal.backend().buffer();
         let row0: String = (0..110).map(|x| buf[(x, 0)].symbol()).collect();
-        let s_pos = row0.find(" 1 Sessions ").unwrap();
-        let d_pos = row0.find(" 2 Dates ").unwrap();
-        let m_pos = row0.find(" 3 Models ").unwrap();
+        let s_pos = format::display_width(&row0[..row0.find(" 1 Sessions ").unwrap()]);
+        let d_pos = format::display_width(&row0[..row0.find(" 2 Dates ").unwrap()]);
+        let m_pos = format::display_width(&row0[..row0.find(" 3 Models ").unwrap()]);
         assert_eq!(buf[(s_pos as u16 + 1, 0)].bg, Color::Cyan);
         assert_eq!(buf[(s_pos as u16 + 1, 0)].fg, Color::Black);
         assert_eq!(buf[(d_pos as u16 + 1, 0)].fg, Color::Gray);

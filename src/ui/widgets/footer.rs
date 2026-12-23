@@ -12,9 +12,10 @@ use ratatui::{
 };
 
 const GLOBAL: [(&str, &str); 2] = [("?", "help"), ("q", "quit")];
-const SEPARATOR: &str = " · ";
+const SEPARATOR: &str = "   ";
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, _mode: LayoutMode) {
+    frame.buffer_mut().set_style(area, theme.band());
     let width = usize::from(area.width);
     let (prefix, text, suffix, keys) = if app.period_input.editing {
         (
@@ -72,10 +73,11 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, _mode
                 ViewTab::Sessions => &[
                     ("jk", "move"),
                     ("/", "search"),
-                    ("1-4", "tabs"),
+                    ("Tab", "pane"),
                     ("s", "sort"),
-                    ("c/f/n", "filter"),
-                    ("d/p", "dates/pin"),
+                    ("c", "client"),
+                    ("f/n", "period"),
+                    ("d", "dates"),
                     ("v", "breakdown"),
                     ("r", "reload"),
                 ],
@@ -83,37 +85,37 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, _mode
                     ("[/]", "dates"),
                     ("jk", "move"),
                     ("Tab", "pane"),
-                    ("1-4", "tabs"),
                     ("/", "search"),
                     ("s", "sort"),
-                    ("c/f/n", "filter"),
-                    ("d/p", "dates/pin"),
+                    ("c", "client"),
+                    ("f/n", "period"),
+                    ("p", "pin"),
                     ("v", "breakdown"),
                     ("r", "reload"),
                 ],
                 ViewTab::Models => &[
                     ("jk", "move"),
                     ("Tab", "pane"),
-                    ("1-4", "tabs"),
                     ("s", "sort"),
-                    ("c/f/n", "filter"),
+                    ("c", "client"),
+                    ("f/n", "period"),
                     ("/", "search"),
                     ("v", "breakdown"),
                     ("r", "reload"),
                 ],
             }
         };
-        let hints = fit_hints(
-            GLOBAL.iter().chain(contextual),
-            width.saturating_sub(1),
-            theme,
-        );
-        let line = Line::from(
-            std::iter::once(Span::raw(" "))
-                .chain(hints)
-                .collect::<Vec<_>>(),
-        );
-        frame.render_widget(Paragraph::new(line), area);
+        let mut hints = vec![Span::raw(" ")];
+        let global = fit_hints(GLOBAL.iter(), width, theme);
+        let global_width: usize = global.iter().map(Span::width).sum();
+        let available = width.saturating_sub(global_width + 2);
+        hints.extend(fit_hints(contextual, available.saturating_sub(1), theme));
+        let used: usize = hints.iter().map(Span::width).sum();
+        hints.push(Span::raw(
+            " ".repeat(width.saturating_sub(used + global_width + 1)),
+        ));
+        hints.extend(global);
+        frame.render_widget(Line::from(hints), area);
         return;
     };
 
@@ -238,7 +240,7 @@ mod tests {
         assert!(row.contains("Filter: /gj (Esc clear)"));
         let byte_pos = row.find("q quit").unwrap();
         let q_col = row[..byte_pos].chars().count() as u16;
-        assert_eq!(buf[(q_col, 0)].fg, Color::Yellow);
+        assert_eq!(buf[(q_col, 0)].fg, Color::Cyan);
         assert_eq!(buf[(q_col + 2, 0)].fg, Color::Gray);
     }
 

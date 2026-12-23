@@ -13,15 +13,15 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
     let mut lines = if roomy && height >= 20 {
         vec![
             group_header(theme, "Navigation"),
-            hint(theme, "1 / 2 / 3", "Sessions / Dates tabs / Models"),
+            hint(theme, "1 / 2 / 3", "Sessions / Dates / Models"),
             hint(theme, "4", "Claude isolated tab (press again for subviews)"),
-            hint(theme, "Tab / ←→", "focus pane; j/k or ↑↓ move"),
-            hint(theme, "g / G", "first / last item; PgUp/PgDn page"),
-            hint(theme, "[ / ]", "date; Δ versus previous usage day"),
+            hint(theme, "Tab / ←→", "focus pane · j/k or ↑↓ move"),
+            hint(theme, "g / G", "first / last item · PgUp/PgDn page"),
+            hint(theme, "[ / ]", "date · Δ versus previous usage day"),
             hint(
                 theme,
                 "J/K / Pg",
-                "scroll detail; exact totals in breakdown",
+                "scroll detail · exact totals in breakdown",
             ),
             Line::raw(""),
             group_header(theme, "Actions & Filters"),
@@ -29,7 +29,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
             hint(theme, "F / n", "custom N days filter"),
             hint(theme, "d / p", "open pinned dates / toggle session pin"),
             hint(theme, "s", "Last used / Tokens (selected day in Dates)"),
-            hint(theme, "/", "search sessions, not global date totals"),
+            hint(theme, "/", "search session, path or model in Models"),
             hint(theme, "v", "toggle token breakdown"),
             Line::raw(""),
             group_header(theme, "General"),
@@ -43,7 +43,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
             compact(
                 "1/2/3/4",
                 "Sess/Date/Model/Claude",
-                "Sessions / Dates tabs / Models / Claude",
+                "Sessions / Dates / Models / Claude",
             ),
             compact(
                 "Tab / j/k",
@@ -53,7 +53,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
             compact(
                 "[ / ]",
                 "previous / next date",
-                "date; Δ versus previous usage day",
+                "date · Δ versus previous usage day",
             ),
             group_header(theme, "Actions & Filters"),
             compact(
@@ -95,6 +95,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::default()
+                .style(theme.surface())
                 .borders(Borders::ALL)
                 .border_style(border_style)
                 .title(Line::styled(" Help · Keybindings ", border_style)),

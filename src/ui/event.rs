@@ -1,7 +1,11 @@
 use super::{
     app::{App, PaneFocus, SearchMode, ViewTab},
     layout,
-    widgets::header::{self, TabTarget},
+    widgets::{
+        date_list,
+        header::{self, TabTarget},
+        models_view, session_list,
+    },
 };
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -94,8 +98,9 @@ where
         KeyCode::Up | KeyCode::Char('k') => app.move_up(),
         KeyCode::Char('g') | KeyCode::Home => app.move_first(),
         KeyCode::Char('G') | KeyCode::End => app.move_last(),
-        KeyCode::Char('[') => app.move_date(-1),
-        KeyCode::Char(']') => app.move_date(1),
+        // visible_dates is newest first, while the timeline reads left to right.
+        KeyCode::Char('[') => app.move_date(1),
+        KeyCode::Char(']') => app.move_date(-1),
         KeyCode::Char('J') => app.scroll_down(),
         KeyCode::Char('K') => app.scroll_up(),
         KeyCode::PageDown => app.page_down(),
@@ -145,12 +150,22 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent, area: Rect) {
         }
         MouseEventKind::Down(MouseButton::Left) => {
             let position = Position::new(col, row);
-            if l.header.contains(position) {
-                match header::tab_at(l.header, position, app.is_claude_workspace()) {
-                    Some(TabTarget::Main(tab)) => app.switch_main_tab(tab),
-                    Some(TabTarget::Claude) => app.open_claude_tab(),
-                    Some(TabTarget::ClaudeSubview(tab)) => app.switch_claude_subview(tab),
-                    None => {}
+            let target = if let Some(rail) = l.rail {
+                header::rail_at(rail, position).or_else(|| {
+                    if app.is_claude_workspace() {
+                        header::subtab_at(l.header, position)
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                header::tab_at(l.header, position, app.is_claude_workspace())
+            };
+            if let Some(target) = target {
+                match target {
+                    TabTarget::Main(tab) => app.switch_main_tab(tab),
+                    TabTarget::Claude => app.open_claude_tab(),
+                    TabTarget::ClaudeSubview(tab) => app.switch_claude_subview(tab),
                 }
                 return;
             }
@@ -158,27 +173,27 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent, area: Rect) {
                 && contains(r, col, row)
             {
                 app.focus = PaneFocus::Dates;
-                if inner_contains(r, col, row) {
-                    let rel_y = (row - r.y - 1) as usize;
-                    let inner_width = r.width.saturating_sub(2) as usize;
-                    if let Some(pos) = date_row_at(app, rel_y, inner_width) {
-                        app.select_date_at(pos);
-                    }
+                if let Some(pos) = date_list::date_at(app, r, col, row) {
+                    app.select_date_at(pos);
                 }
             } else if let Some(r) = l.sessions
                 && contains(r, col, row)
             {
                 app.focus = PaneFocus::Sessions;
-                if inner_contains(r, col, row) {
-                    let pos = app.session_list_state.offset() + (row - r.y - 1) as usize;
+                if inner_contains(r, col, row)
+                    && let Some(offset) = session_list::row_at(r, row)
+                {
+                    let pos = app.session_list_state.offset() + offset;
                     app.select_session_at(pos);
                 }
             } else if let Some(r) = l.models
                 && contains(r, col, row)
             {
                 app.focus = PaneFocus::Models;
-                if inner_contains(r, col, row) {
-                    let pos = app.model_list_state.offset() + (row - r.y - 1) as usize;
+                if inner_contains(r, col, row)
+                    && let Some(offset) = models_view::row_at(r, row)
+                {
+                    let pos = app.model_list_state.offset() + offset;
                     app.select_model_at(pos);
                 }
             } else if contains(l.detail, col, row) {
@@ -197,55 +212,6 @@ fn inner_contains(rect: Rect, col: u16, row: u16) -> bool {
     col > rect.x && col + 1 < rect.right() && row > rect.y && row + 1 < rect.bottom()
 }
 
-fn date_row_at(app: &App, rel_y: usize, inner_width: usize) -> Option<usize> {
-    let pinned = app.pinned_session.is_some();
-    let mut y = 0usize;
-    for pos in app.date_list_state.offset()..app.visible_dates.len() {
-        let index = app.visible_dates[pos];
-        let date = app.snapshot.dates.get(index)?;
-        let Some(tokens) = app.date_tokens(index) else {
-            continue;
-        };
-        let mut height = 2usize;
-        if date.day.is_some()
-            && let Some(previous) = app
-                .visible_dates
-                .get(pos + 1)
-                .and_then(|prev| {
-                    app.snapshot
-                        .dates
-                        .get(*prev)
-                        .and_then(|d| d.day)
-                        .map(|_| *prev)
-                })
-                .and_then(|prev| app.date_tokens(prev))
-        {
-            let delta = i128::from(tokens.total_tokens) - i128::from(previous.total_tokens);
-            let magnitude = delta.unsigned_abs() as u64;
-            let delta_str = if delta > 0 {
-                format!("+{}", super::format::token_count(magnitude))
-            } else if delta < 0 {
-                format!("-{}", super::format::token_count(magnitude))
-            } else {
-                "+0".into()
-            };
-            let total_str = super::format::token_count(tokens.total_tokens);
-            let one_space_len = 2 + total_str.len() + 1 + delta_str.len();
-            if one_space_len > inner_width {
-                height += 1;
-            }
-        }
-        if pinned {
-            height += 1;
-        }
-        if rel_y < y + height {
-            return Some(pos);
-        }
-        y += height;
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,7 +219,11 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     fn click_rendered_label(app: &mut App, width: u16, row: u16, label: &str) {
-        let mut terminal = Terminal::new(TestBackend::new(width, 16)).unwrap();
+        click_at_size(app, width, 16, row, label)
+    }
+
+    fn click_at_size(app: &mut App, width: u16, height: u16, row: u16, label: &str) {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let area = terminal
             .draw(|frame| crate::ui::widgets::render(frame, app))
             .unwrap()
@@ -315,6 +285,30 @@ mod tests {
             assert!(app.is_claude_workspace());
             assert_eq!(app.tab, ViewTab::Dates);
         }
+    }
+
+    #[test]
+    fn clicks_follow_the_rendered_timeline_rankings_and_claude_rail() {
+        let snapshot = daily_test_snapshot([true; 3]);
+        let mut app = App::with_snapshots(snapshot.clone(), snapshot, None, false);
+        app.switch_main_tab(ViewTab::Dates);
+        click_rendered_label(&mut app, 80, 5, "03/10");
+        assert_eq!(app.selected_date_position(), Some(1));
+        click_rendered_label(&mut app, 80, 9, "daily-session");
+        assert_eq!(app.focus, PaneFocus::Sessions);
+        click_rendered_label(&mut app, 80, 0, "3 Models");
+        click_at_size(&mut app, 120, 26, 12, "day-new");
+        assert_eq!(app.selected_model.as_deref(), Some("day-new"));
+        click_at_size(&mut app, 120, 26, 9, "4 Claude");
+        assert!(app.is_claude_workspace());
+        app.switch_claude_subview(ViewTab::Models);
+        click_at_size(&mut app, 120, 26, 0, "Dates");
+        assert_eq!(app.tab, ViewTab::Dates);
+        assert!(app.is_claude_workspace());
+        app.switch_claude_subview(ViewTab::Models);
+        click_at_size(&mut app, 120, 26, 3, "1 Sessions");
+        assert_eq!(app.tab, ViewTab::Sessions);
+        assert!(!app.is_claude_workspace());
     }
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -400,8 +394,11 @@ mod tests {
         assert_eq!(app.focus, PaneFocus::Details);
         handle_key(&mut app, key(KeyCode::Char('j')), &mut reload).unwrap();
         assert_eq!(app.detail_scroll, 1);
-        handle_key(&mut app, key(KeyCode::Char('[')), &mut reload).unwrap();
+        let older = app.selected_date;
+        handle_key(&mut app, key(KeyCode::Char(']')), &mut reload).unwrap();
         assert_eq!(app.selected_date, first);
+        handle_key(&mut app, key(KeyCode::Char('[')), &mut reload).unwrap();
+        assert_eq!(app.selected_date, older);
         handle_key(&mut app, key(KeyCode::BackTab), &mut reload).unwrap();
         assert_eq!(app.focus, PaneFocus::Sessions);
         handle_key(&mut app, key(KeyCode::Char('s')), &mut reload).unwrap();
@@ -476,12 +473,12 @@ mod tests {
         assert_eq!(app.period_filter, PeriodFilter::All);
 
         let area = Rect::new(0, 0, 120, 30);
-        // Click "3 Models" in header (row 0, col 38)
+        // Click "3 Models" in header (row 0, col 41)
         handle_mouse(
             &mut app,
             MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
-                column: 38,
+                column: 41,
                 row: 0,
                 modifiers: KeyModifiers::NONE,
             },

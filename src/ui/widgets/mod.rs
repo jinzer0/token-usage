@@ -1,10 +1,11 @@
-mod date_list;
+mod charts;
+pub(super) mod date_list;
 mod footer;
 pub(super) mod header;
 mod help;
-mod models_view;
+pub(super) mod models_view;
 mod session_detail;
-mod session_list;
+pub(super) mod session_list;
 
 use crate::ui::{
     app::{App, ViewTab},
@@ -29,13 +30,14 @@ fn scrollable_detail<'a>(
 }
 
 pub fn render(frame: &mut Frame<'_>, app: &mut App) {
-    let theme = Theme::default();
+    let theme = Theme::for_tab(app.tab);
     let area = frame.area();
+    frame.buffer_mut().set_style(area, theme.surface());
     let layout = layout::calculate(area, app.tab);
     if layout.mode == layout::LayoutMode::TooSmall {
         let message = match app.tab {
             ViewTab::Dates => {
-                "Enlarge terminal for Dates\nMinimum: 110x12 (three panes)\n1 Sessions · ? help · q quit"
+                "Enlarge terminal for Dates\nMinimum: 80x16 or 110x12\n1 Sessions · ? help · q quit"
             }
             ViewTab::Models => {
                 "Enlarge terminal for Models\n3 Models needs 80x14\n1 Sessions · ? help · q quit"
@@ -50,7 +52,11 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
         }
         return;
     }
-    header::render(frame, layout.header, app, &theme);
+    if let Some(rail) = layout.rail {
+        header::render_rail(frame, rail, layout.header, app, &theme);
+    } else {
+        header::render(frame, layout.header, app, &theme);
+    }
     if app.tab == ViewTab::Models {
         models_view::render(frame, layout, app, &theme);
     } else {
@@ -157,9 +163,12 @@ mod tests {
         for expected in [
             "1 Sessions",
             "2 Dates",
-            "[O] opencode-root",
-            "[C] codex-root",
-            "[G] gjc-root",
+            "opencode-root",
+            "Client",
+            "Tokens",
+            "Last",
+            "codex-root",
+            "gjc-root",
             "OPENCODE",
             "claude-opencode",
             "xhigh",
@@ -230,7 +239,7 @@ mod tests {
         app.help_visible = true;
         let text = screen(&draw(&mut app, 110, 12));
         for expected in [
-            "Sessions / Dates tabs",
+            "Sessions / Dates / Models",
             "previous usage day",
             "selected day in Dates",
             "close help",
@@ -370,6 +379,27 @@ mod tests {
     }
 
     #[test]
+    fn detail_trends_follow_selection_and_unicode_names_fit() {
+        let mut snapshot = crate::ui::app::daily_test_snapshot([true; 3]);
+        snapshot.sessions[0].name = Some("♥️ this is a long string for a session name".into());
+        let mut app = App::new(snapshot);
+        draw(&mut app, 80, 24);
+        assert!(screen(&draw(&mut app, 120, 24)).contains("·····▃█"));
+        app.start_search();
+        for ch in "long string".chars() {
+            app.push_search_char(ch);
+        }
+        app.confirm_search();
+        assert!(screen(&draw(&mut app, 120, 24)).contains("·····▃█"));
+        app.cancel_search();
+        app.switch_tab(ViewTab::Models);
+        app.select_model_at(1);
+        assert!(screen(&draw(&mut app, 120, 24)).contains("······█"));
+        app.select_model_at(2);
+        assert!(screen(&draw(&mut app, 120, 24)).contains("·····█·"));
+    }
+
+    #[test]
     fn models_tab_renders_trend_chart_list_detail_and_clamps_scroll() {
         let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
         app.switch_tab(ViewTab::Models);
@@ -453,12 +483,19 @@ mod tests {
         );
         assert!(today_text.contains("today-model"));
         assert!(!today_text.contains("ancient-model"));
+        let pane = layout::calculate(ratatui::layout::Rect::new(0, 0, 120, 24), ViewTab::Sessions)
+            .sessions
+            .unwrap();
         let session_pane: String = today_term
             .backend()
             .buffer()
             .content()
             .chunks(120)
-            .flat_map(|row| row[..40].iter().map(|cell| cell.symbol()))
+            .flat_map(|row| {
+                row[..usize::from(pane.right())]
+                    .iter()
+                    .map(|cell| cell.symbol())
+            })
             .collect();
         assert!(session_pane.contains("250"), "session pane: {session_pane}");
         assert!(

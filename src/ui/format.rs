@@ -1,5 +1,6 @@
 use chrono::{DateTime, Local, Utc};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 pub fn token_count(value: u64) -> String {
     format_compact(value)
@@ -75,12 +76,12 @@ pub fn truncate_ellipsis(value: &str, max_width: usize) -> String {
     let target_width = max_width - 1;
     let mut out = String::new();
     let mut used = 0usize;
-    for ch in value.chars() {
-        let ch_width = ch.width().unwrap_or(0);
+    for ch in value.graphemes(true) {
+        let ch_width = display_width(ch);
         if used + ch_width > target_width {
             break;
         }
-        out.push(ch);
+        out.push_str(ch);
         used += ch_width;
     }
     out.push('…');
@@ -209,7 +210,15 @@ mod tests {
         assert_eq!(truncate_ellipsis("a가b나", 4), "a가…");
         assert_eq!(truncate_ellipsis("日本語テスト", 7), "日本語…");
 
-        for sample in ["가나다라", "a가b나c", "日本語", "hello🚀world"] {
+        assert_eq!(truncate_ellipsis("👩‍💻가나다", 3), "👩‍💻…");
+        for sample in [
+            "가나다라",
+            "a가b나c",
+            "日本語",
+            "hello🚀world",
+            "♥️ this is a long session",
+            "👩‍💻개발 세션",
+        ] {
             for max_w in 0..=10 {
                 let res = truncate_ellipsis(sample, max_w);
                 assert!(

@@ -512,6 +512,28 @@ impl App {
     pub fn selected_model_row(&self) -> Option<&ModelAggregateRow> {
         self.selected_model_position().map(|p| &self.model_rows[p])
     }
+    // The date index is newest first. Only visit sessions on the displayed day.
+    pub(super) fn model_tokens_on(&self, model: &str, day: NaiveDate) -> u64 {
+        let dates = &self.snapshot.dates;
+        let Ok(index) = dates.binary_search_by(|d| Some(day).cmp(&d.day)) else {
+            return 0;
+        };
+        dates[index]
+            .sessions
+            .iter()
+            .filter_map(|entry| {
+                let session = &self.snapshot.sessions[entry.session_index];
+                if !self.client_filter.matches(session.key.client) {
+                    return None;
+                }
+                session.daily[entry.day_index]
+                    .models
+                    .iter()
+                    .find(|m| m.model == model)
+                    .map(|m| m.tokens.total_tokens)
+            })
+            .fold(0u64, u64::saturating_add)
+    }
     pub fn selected_date_position(&self) -> Option<usize> {
         let scope = self.selected_date?;
         self.visible_dates
@@ -1183,7 +1205,14 @@ impl App {
             ViewTab::Sessions | ViewTab::Models => DetailScope::All,
             ViewTab::Dates => self.selected_date.unwrap_or(DetailScope::All),
         };
-        self.rebuild_models_and_trends(&query, today);
+        // Only the Models view interprets search text as a model name. The
+        // Sessions sparkline must keep its calendar window during path searches.
+        let model_query = if self.tab == ViewTab::Models {
+            query.as_str()
+        } else {
+            ""
+        };
+        self.rebuild_models_and_trends(model_query, today);
     }
     fn rebuild_models_and_trends(&mut self, query: &str, today: NaiveDate) {
         struct ModelAccum {
