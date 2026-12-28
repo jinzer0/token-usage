@@ -21,11 +21,12 @@ arch=$(uname -m)
 
 case "$os:$arch" in
   Linux:x86_64) target="x86_64-unknown-linux-gnu" ;;
+  Linux:aarch64|Linux:arm64) target="aarch64-unknown-linux-gnu" ;;
   Darwin:arm64) target="aarch64-apple-darwin" ;;
   Darwin:x86_64) target="x86_64-apple-darwin" ;;
   *)
     echo "error: unsupported platform: $os $arch" >&2
-    echo "supported: Linux x86_64, macOS arm64, macOS x86_64" >&2
+    echo "supported: Linux x86_64, Linux arm64, macOS arm64, macOS x86_64" >&2
     exit 1
     ;;
 esac
