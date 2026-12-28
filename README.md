@@ -32,8 +32,8 @@ token-usage --version
 예:
 
 ```bash
-curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.9.1/token-usage-v0.9.1-aarch64-apple-darwin.tar.gz
-tar -xzf token-usage-v0.9.1-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.10.0/token-usage-v0.10.0-aarch64-apple-darwin.tar.gz
+tar -xzf token-usage-v0.10.0-aarch64-apple-darwin.tar.gz
 mkdir -p ~/.local/bin
 mv token-usage ~/.local/bin/
 token-usage --version
@@ -367,6 +367,13 @@ cargo test
 
 - `.github/workflows/ci.yml`: PR/main push에서 Linux x86_64와 ARM64 각각 fmt, clippy, test 실행
 - `.github/workflows/release.yml`: `v*` tag push 시 release archive와 `SHA256SUMS` 생성
+
+### 0.10.0 변경 사항
+
+- Flow에 2×4 점자 문자로 그린 생키 다이어그램을 적용했습니다. 클라이언트와 모델을 색으로 구분하고 사용량이 큰 경로의 교차를 줄였습니다. `j/k`, 방향키, 휠 또는 클릭으로 모델의 경로를 강조하고 `Esc`로 해제할 수 있습니다.
+- Sessions와 Models의 트리맵에 번호와 클릭 가능한 범례를 추가했습니다. 타일이 너무 작아도 토큰 수와 점유율을 확인할 수 있습니다.
+- Codex의 `thread_name`을 인식합니다. 세션 이름이 없으면 프로젝트와 현지 시작 시각을 표시하며, 이 정보도 없으면 짧은 ID를 사용합니다. TUI에서 전체 ID는 상세 패널에 표시합니다.
+- 탭과 선택 영역의 채도를 낮추고 좁은 터미널에서 긴 이름과 수치가 잘리는 경우를 줄였습니다.
 
 ### 0.9.1 변경 사항
 
