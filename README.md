@@ -32,8 +32,8 @@ token-usage --version
 예:
 
 ```bash
-curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.8.0/token-usage-v0.8.0-aarch64-apple-darwin.tar.gz
-tar -xzf token-usage-v0.8.0-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.9.0/token-usage-v0.9.0-aarch64-apple-darwin.tar.gz
+tar -xzf token-usage-v0.9.0-aarch64-apple-darwin.tar.gz
 mkdir -p ~/.local/bin
 mv token-usage ~/.local/bin/
 token-usage --version
@@ -286,18 +286,28 @@ token-usage --tui
 
 | 화면 | 구성 | 최소 크기 |
 | --- | --- | --- |
-| `1 Sessions` | 왼쪽은 세션·클라이언트·토큰 목록, 오른쪽은 선택한 세션의 기간별 합계, 모델, 추론, 캐시 상세입니다. 80열 미만에서는 상세 화면만 표시합니다. | 40열 × 10행 |
-| `2 Dates` | 위쪽에 최대 7개 사용일을 시간순으로 표시하고 아래쪽에 선택한 날짜의 세션 목록과 상세를 표시합니다. 110열 이상에서 높이가 12~15행이면 날짜·세션·상세를 가로 3열로 표시합니다. | 80열 × 16행 또는 110열 × 12행 |
-| `3 Models` | 모델별 토큰 비중, 일별 추세, 순위, 선택한 모델의 상위 세션과 추론 상세를 표시합니다. 110열 × 20행 이상에서는 탭 메뉴가 왼쪽으로 이동합니다. | 80열 × 14행 |
-| `4 Claude` | Claude Code 기록만 별도로 표시합니다. `4`를 반복해서 누르면 Sessions, Dates, Models 순으로 전환합니다. | 각 화면과 동일 |
+| `1 Sessions` | 세션별 최근 7일 활동, 캐시 읽기 비율, 토큰 합계를 비교합니다. 오른쪽에는 선택한 세션의 상세 내역이 표시됩니다. 80열 미만에서는 상세만 표시합니다. | 40열 × 10행 |
+| `2 Dates` | 최근 사용일 최대 7개를 누적 막대로 비교합니다. 110열 × 24행부터 날짜를 클릭할 수 있는 12주 히트맵이 함께 표시됩니다. 110열 이상에서 높이가 12~15행이면 날짜·세션·상세를 가로 3열로 표시합니다. | 80열 × 16행 또는 110열 × 12행 |
+| `3 Models` | 모델별 토큰 비중과 추세, 트리맵, 순위, 상위 세션과 추론 상세를 표시합니다. | 80열 × 14행 |
+| `4 Claude` | Claude Code 기록만 표시하는 독립 작업 영역입니다. `4`를 반복해서 누르면 Sessions → Dates → Models → Overview → Flow 순으로 전환합니다. | 각 화면과 동일 |
+| `5 Overview` | 총 토큰, 세션 수, 사용일 수, 최대 사용일, 날짜 미상 토큰을 요약합니다. 클라이언트별 일일 사용량은 최근 최대 28일의 누적 영역 그래프와 12주 달력에서 볼 수 있습니다. | 80열 × 16행 |
+| `6 Flow` | 클라이언트 → 모델 → 캐시 읽기·신규 입력·출력으로 이어지는 토큰 흐름을 생키 다이어그램으로 표시합니다. | 80열 × 16행 |
 
-Sessions와 Models의 상세 패널 상단에는 공간이 충분하면 선택한 항목의 일별 사용량을 최대 7일간 표시합니다. 전체 기간에서는 마지막 사용일, 기간 필터가 있으면 오늘을 기준으로 날짜를 맞춥니다. 창이 최소 크기보다 작아져도 선택 상태는 유지됩니다.
+Sessions에서 `t`를 누르면 표 대신 세션 트리맵이 표시됩니다. Models에서는 같은 키로 트리맵을 확대하거나 표로 돌아갑니다. 타일 면적은 검색 결과의 토큰 사용량에 비례합니다. 개별 타일을 클릭하면 상세 패널이 바뀝니다. 타일이 많으면 일부는 `Other`로 묶습니다. 전체 항목과 토큰 수가 0인 항목은 표에서 확인할 수 있습니다.
+
+Sessions의 막대 높이와 Models 목록의 히트맵 색은 각각 검색 결과 전체의 최근 7일 중 가장 큰 셀을 기준으로 합니다. Models 상세의 색 농도는 선택한 모델의 일별 최댓값을 기준으로 합니다. 전체 기간에서는 마지막 사용일, 기간 필터가 있으면 오늘이 마지막 칸입니다. 캐시 읽기 비율은 전체 입력 토큰 중 캐시에서 읽은 비중입니다.
+
+Overview와 Flow에는 클라이언트·기간 필터가 적용됩니다. 목록 검색과 날짜 고정은 이 두 화면의 총량에 영향을 주지 않습니다. Flow에서는 작은 모델들을 `Other`로 묶고, 입력과 출력의 합계가 보고된 총량과 다르거나 캐시 읽기가 입력량을 넘는 경우 해당 사용량을 `Unknown`으로 표시합니다.
+
+터미널의 True Color, 256색, ANSI 색상을 지원합니다. `COLORFGBG`의 마지막 값이 7 또는 15이면 밝은 배경용 색상을 적용합니다. `NO_COLOR=1`에서는 히트맵을 기호로 구분하며 Flow를 표로 표시합니다.
 
 주요 키:
 
 ```text
 1 / 2 / 3      기본 작업 영역의 Sessions / Dates / Models 탭
 4              Claude 전용 작업 영역 열기 및 하위 화면 전환
+5 / 6          기본 작업 영역의 Overview / Flow 탭
+t              Sessions 또는 Models에서 표와 트리맵 전환
 Tab/Shift-Tab   패널 이동 (←/→도 가능)
 j/k 또는 ↑/↓   현재 패널의 날짜·세션·모델 이동
 g / G          현재 패널 맨 위 / 맨 아래 이동 (Home/End, PgUp/PgDn 지원)
@@ -307,7 +317,7 @@ c              클라이언트 필터 순환 (All → Codex → GJC → OpenCode
 f              기간 필터 순환 (All → Today → 7d → 30d)
 F / n          임의 N일 기간 필터 입력 (1~9999)
 /              세션·워크스페이스 경로 검색 (확정 후 Esc로 해제)
-v              상세 breakdown 토글
+v              상세 내역 전환 (Models 표는 폭에 따라 Input, Output, Cache 열 우선 표시)
 d              선택 세션을 고정해 Dates 탭 열기
 p              날짜 탐색의 세션 고정 켜기·끄기
 s              최신순 / 토큰 사용량순 전환 (Models 탭은 토큰/세션/이름순)
@@ -323,6 +333,8 @@ Dates에서는 날짜별 전체 합계를 비교할 수 있습니다. 증감은 
 Sessions와 Dates에서 검색은 세션 목록만 필터하며 날짜의 전체 합계를 바꾸지 않습니다. Models에서는 모델명으로 검색합니다. 모델 비중의 분모는 클라이언트와 기간 필터를 적용한 전체 토큰 수이며 검색으로 제외된 부분은 빈 막대로 표시합니다. 새로고침과 탭 전환은 유효한 날짜·세션·정렬을 유지하고, 사라진 선택은 안내와 함께 복구합니다. 새로고침 실패 시 이전 데이터와 선택을 유지합니다. 검색 입력 중 명령 문자는 검색 내용이며 Enter로 확정하거나 Esc로 취소합니다. OpenCode 날짜는 기존 최상위 부모 귀속을 유지한 메시지 사용 시각을 따릅니다.
 
 ## 개발
+
+TUI는 Ratatui 기반입니다. 탭과 검색·기간 입력에는 `ratcn`, 세션 표에는 `ratatui-widgettable`을 사용합니다. `tui-chart`의 Canvas, StackedAreaChart, CalendarHeatmap, Treemap 레이아웃과 Sankey를 사용합니다. 색상과 강조 규칙은 `src/ui/theme.rs`와 `src/ui/theme/palette.rs`에, 목록의 열 제목·히트맵·스크롤·클릭 위치 계산은 `src/ui/widgets/table.rs`에 모았습니다.
 
 검증 명령:
 
@@ -351,6 +363,15 @@ cargo test
 
 - `.github/workflows/ci.yml`: PR/main push에서 fmt, clippy, test 실행
 - `.github/workflows/release.yml`: `v*` tag push 시 release archive와 `SHA256SUMS` 생성
+
+### 0.9.0 변경 사항
+
+- `5 Overview`에서 클라이언트별 누적 사용량, 주간 활동 히트맵과 주요 지표를 비교할 수 있습니다.
+- `6 Flow`에서 클라이언트와 모델별로 토큰이 캐시 읽기, 신규 입력, 출력에 얼마나 쓰였는지 확인할 수 있습니다.
+- Sessions 표에 7일 사용량 그래프와 캐시 읽기 게이지를 추가했습니다. Sessions와 Models에서 `t`를 누르면 표와 트리맵을 전환합니다.
+- Dates에 일별 누적 막대와 클릭 가능한 12주 달력을 추가했습니다. Models에서는 점유율, 추세와 트리맵을 함께 표시합니다.
+- Claude 전용 작업 영역에서도 다섯 화면을 모두 사용할 수 있습니다. `4`를 반복해서 눌러 전환합니다.
+- 창 크기와 터미널 색상 지원에 맞춰 레이아웃과 강조 표시를 조정하고 마우스 이동 시 불필요한 화면 갱신을 줄였습니다.
 
 ### 0.8.0 변경 사항
 

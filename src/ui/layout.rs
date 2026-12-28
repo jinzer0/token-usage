@@ -13,7 +13,6 @@ pub enum LayoutMode {
 pub struct AppLayout {
     pub mode: LayoutMode,
     pub header: Rect,
-    pub rail: Option<Rect>,
     pub dates: Option<Rect>,
     pub sessions: Option<Rect>,
     pub chart: Option<Rect>,
@@ -41,25 +40,26 @@ pub fn calculate(area: Rect, tab: ViewTab) -> AppLayout {
         {
             LayoutMode::TooSmall
         }
+        ViewTab::Overview | ViewTab::Flow if area.width < 80 || area.height < 16 => {
+            LayoutMode::TooSmall
+        }
         ViewTab::Models if area.width < 80 || area.height < 14 => LayoutMode::TooSmall,
         _ => mode_for(area.width, area.height),
     };
     let [main, footer] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
-    let (rail, content) = if tab == ViewTab::Models && mode == LayoutMode::Wide && area.height >= 20
-    {
-        let [rail, content] =
-            Layout::horizontal([Constraint::Length(16), Constraint::Min(0)]).areas(main);
-        (Some(rail), content)
-    } else {
-        (None, main)
+    // Spend rows on the overview only when the table retains useful height.
+    let header_height = match (tab, area.width, area.height) {
+        (ViewTab::Sessions, 100.., 24..) => 9,
+        (ViewTab::Sessions, 100.., 23..) => 8,
+        (ViewTab::Sessions, 80.., 19..) => 5,
+        (_, 80.., 19..) => 4,
+        _ => 2,
     };
-    let header_height = if rail.is_some() { 1 } else { 2 };
     let [header, body] =
-        Layout::vertical([Constraint::Length(header_height), Constraint::Min(0)]).areas(content);
+        Layout::vertical([Constraint::Length(header_height), Constraint::Min(0)]).areas(main);
     let mut layout = AppLayout {
         mode,
         header,
-        rail,
         footer,
         dates: None,
         sessions: None,
@@ -71,6 +71,7 @@ pub fn calculate(area: Rect, tab: ViewTab) -> AppLayout {
         return layout;
     }
     match tab {
+        ViewTab::Overview | ViewTab::Flow => {}
         ViewTab::Dates if area.height < 16 => {
             let [dates, sessions, detail] = Layout::horizontal([
                 Constraint::Length(24),
@@ -83,20 +84,22 @@ pub fn calculate(area: Rect, tab: ViewTab) -> AppLayout {
             layout.detail = detail;
         }
         ViewTab::Models => {
-            let chart_height = (body.height - 7).min(7);
+            let chart_height = (body.height - 7).min(6);
             let [chart, panels] =
                 Layout::vertical([Constraint::Length(chart_height), Constraint::Min(7)])
                     .areas(body);
-            let [models, detail] =
-                Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)])
-                    .areas(panels);
+            let [models, detail] = split_inspector(panels);
             layout.chart = Some(chart);
             layout.models = Some(models);
             layout.detail = detail;
         }
         ViewTab::Sessions | ViewTab::Dates => {
             let panels = if tab == ViewTab::Dates {
-                let height = (body.height / 3).clamp(5, 9);
+                let height = match (area.width, area.height) {
+                    (110.., 26..) => 11,
+                    (110.., 24..) => 10,
+                    _ => (body.height / 3).clamp(5, 9),
+                };
                 let [dates, panels] =
                     Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
                 layout.dates = Some(dates);
@@ -104,17 +107,19 @@ pub fn calculate(area: Rect, tab: ViewTab) -> AppLayout {
             } else {
                 body
             };
-            let left = if mode == LayoutMode::Medium { 47 } else { 54 };
-            let [sessions, detail] = Layout::horizontal([
-                Constraint::Percentage(left),
-                Constraint::Percentage(100 - left),
-            ])
-            .areas(panels);
+            let [sessions, detail] = split_inspector(panels);
             layout.sessions = Some(sessions);
             layout.detail = detail;
         }
     }
     layout
+}
+
+/// Keep at least 40 columns for inspection at the two-pane breakpoint.
+fn split_inspector(area: Rect) -> [Rect; 2] {
+    let left = (u32::from(area.width) * 3 + 2) / 5;
+    let split = (left as u16).min(area.width.saturating_sub(40));
+    Layout::horizontal([Constraint::Length(split), Constraint::Min(0)]).areas(area)
 }
 
 #[cfg(test)]
@@ -164,14 +169,14 @@ mod tests {
         let layout = calculate(Rect::new(0, 0, 80, 14), ViewTab::Models);
         assert_eq!(layout.mode, LayoutMode::Medium);
         assert_eq!(layout.chart.unwrap(), Rect::new(0, 2, 80, 4));
-        assert_eq!(layout.models.unwrap(), Rect::new(0, 6, 37, 7));
-        assert_eq!(layout.detail, Rect::new(37, 6, 43, 7));
+        assert_eq!(layout.models.unwrap(), Rect::new(0, 6, 40, 7));
+        assert_eq!(layout.detail, Rect::new(40, 6, 40, 7));
         let wide = calculate(Rect::new(0, 0, 120, 30), ViewTab::Models);
         assert_eq!(wide.mode, LayoutMode::Wide);
-        assert_eq!(wide.chart.unwrap().height, 7);
+        assert_eq!(wide.chart.unwrap().height, 6);
     }
     #[test]
-    fn timeline_sits_above_both_panes_and_rail_reserves_space() {
+    fn timeline_sits_above_both_panes() {
         for (w, h) in [(80, 16), (109, 24), (140, 40)] {
             let dates = calculate(Rect::new(2, 3, w, h), ViewTab::Dates);
             let strip = dates.dates.unwrap();
@@ -181,16 +186,37 @@ mod tests {
             assert_eq!(dates.detail.right(), 2 + w);
             assert!(dates.detail.height >= 8);
         }
-        let wide = calculate(Rect::new(2, 3, 110, 20), ViewTab::Models);
-        let rail = wide.rail.unwrap();
-        assert_eq!(rail.right(), wide.header.x);
-        assert_eq!(rail.right(), wide.chart.unwrap().x);
-        assert_eq!(rail.bottom(), wide.footer.y);
-        assert!(
-            calculate(Rect::new(0, 0, 109, 20), ViewTab::Models)
-                .rail
-                .is_none()
-        );
+    }
+
+    #[test]
+    fn navigation_and_inspector_use_the_same_grid_across_views() {
+        for (w, h, rows) in [
+            (80, 16, 2),
+            (80, 19, 5),
+            (99, 23, 5),
+            (100, 23, 8),
+            (112, 24, 9),
+            (112, 26, 9),
+            (160, 48, 9),
+        ] {
+            let area = Rect::new(1, 2, w, h);
+            let sessions = calculate(area, ViewTab::Sessions);
+            assert_eq!(sessions.header.height, rows);
+            if w == 112 {
+                assert_eq!(sessions.sessions.unwrap().width, 67);
+            }
+            for tab in [ViewTab::Sessions, ViewTab::Dates, ViewTab::Models] {
+                let layout = calculate(area, tab);
+                assert_eq!(layout.header.width, w);
+                assert_eq!(layout.header.x, area.x);
+                let table = layout.sessions.or(layout.models).unwrap();
+                assert_eq!(table.right(), layout.detail.x);
+                assert_eq!(layout.detail.x, sessions.detail.x);
+                assert!(layout.detail.width >= 40);
+                assert_eq!(layout.detail.right(), area.right());
+                assert_eq!(layout.detail.bottom(), layout.footer.y);
+            }
+        }
     }
 
     #[test]

@@ -14,13 +14,20 @@ pub enum ViewTab {
     Sessions,
     Dates,
     Models,
+    Overview,
+    Flow,
 }
 impl ViewTab {
+    pub fn is_dashboard(self) -> bool {
+        matches!(self, Self::Overview | Self::Flow)
+    }
     pub fn next(self) -> Self {
         match self {
             Self::Sessions => Self::Dates,
             Self::Dates => Self::Models,
-            Self::Models => Self::Sessions,
+            Self::Models => Self::Overview,
+            Self::Overview => Self::Flow,
+            Self::Flow => Self::Sessions,
         }
     }
 }
@@ -219,6 +226,7 @@ struct TabState {
     focus: PaneFocus,
     list: ListState,
     detail_scroll: usize,
+    treemap: bool,
 }
 impl TabState {
     fn new(focus: PaneFocus) -> Self {
@@ -228,6 +236,7 @@ impl TabState {
             focus,
             list: ListState::default(),
             detail_scroll: 0,
+            treemap: false,
         }
     }
 }
@@ -249,6 +258,7 @@ struct WorkspaceState {
     selected_model: Option<String>,
     model_sort: ModelSort,
     detail_scroll: usize,
+    treemap: bool,
     breakdown: bool,
     search: SearchState,
     sessions_state: TabState,
@@ -273,6 +283,7 @@ impl WorkspaceState {
             selected_model: None,
             model_sort: ModelSort::Tokens,
             detail_scroll: 0,
+            treemap: false,
             breakdown: false,
             search: SearchState::default(),
             sessions_state: TabState::new(PaneFocus::Sessions),
@@ -308,6 +319,7 @@ pub struct App {
     pub detail_max_scroll: usize,
     pub detail_total_lines: usize,
     pub detail_viewport_height: usize,
+    pub treemap: bool,
     pub breakdown: bool,
     pub search: SearchState,
     pub period_input: PeriodInputState,
@@ -372,6 +384,7 @@ impl App {
             model_sort: ModelSort::Tokens,
             detail_scope: DetailScope::All,
             detail_scroll: 0,
+            treemap: false,
             detail_max_scroll: 0,
             detail_total_lines: 0,
             detail_viewport_height: 0,
@@ -449,6 +462,7 @@ impl App {
             &mut self.detail_scroll,
             &mut self.other_workspace.detail_scroll,
         );
+        std::mem::swap(&mut self.treemap, &mut self.other_workspace.treemap);
         std::mem::swap(&mut self.breakdown, &mut self.other_workspace.breakdown);
         std::mem::swap(&mut self.search, &mut self.other_workspace.search);
         std::mem::swap(
@@ -512,6 +526,27 @@ impl App {
     pub fn selected_model_row(&self) -> Option<&ModelAggregateRow> {
         self.selected_model_position().map(|p| &self.model_rows[p])
     }
+    /// Shared calendar axis for the header, heatmaps and inspector. The All
+    /// window ends on the newest dated record in scope, even for historical logs.
+    pub(super) fn recent_days(&self) -> Vec<NaiveDate> {
+        let end = match self.period_filter {
+            PeriodFilter::All => match self.trend_points.last() {
+                Some(point) => point.day,
+                None => return Vec::new(),
+            },
+            _ => self.trend_today,
+        };
+        let days = match self.period_filter {
+            PeriodFilter::Today => 1,
+            PeriodFilter::CustomDays(n) => n.min(7),
+            _ => 7,
+        };
+        (0..days)
+            .rev()
+            .filter_map(|offset| end.checked_sub_days(chrono::Days::new(u64::from(offset))))
+            .collect()
+    }
+
     // The date index is newest first. Only visit sessions on the displayed day.
     pub(super) fn model_tokens_on(&self, model: &str, day: NaiveDate) -> u64 {
         let dates = &self.snapshot.dates;
@@ -555,7 +590,7 @@ impl App {
     }
     pub fn selected_tokens(&self, session_index: usize) -> Option<&TokenStats> {
         match self.tab {
-            ViewTab::Sessions | ViewTab::Models => {
+            ViewTab::Sessions | ViewTab::Models | ViewTab::Overview | ViewTab::Flow => {
                 self.snapshot.sessions.get(session_index).map(|s| &s.tokens)
             }
             ViewTab::Dates => self.selected_day_stats(session_index).map(|d| &d.tokens),
@@ -563,7 +598,9 @@ impl App {
     }
     pub fn display_session_tokens(&self, session_index: usize) -> Option<TokenStats> {
         match self.tab {
-            ViewTab::Sessions | ViewTab::Models => self.filtered_session_tokens(session_index),
+            ViewTab::Sessions | ViewTab::Models | ViewTab::Overview | ViewTab::Flow => {
+                self.filtered_session_tokens(session_index)
+            }
             ViewTab::Dates => self
                 .selected_day_stats(session_index)
                 .map(|d| d.tokens.clone()),
@@ -933,6 +970,7 @@ impl App {
             ViewTab::Sessions => &[PaneFocus::Sessions, PaneFocus::Details],
             ViewTab::Dates => &[PaneFocus::Dates, PaneFocus::Sessions, PaneFocus::Details],
             ViewTab::Models => &[PaneFocus::Models, PaneFocus::Details],
+            ViewTab::Overview | ViewTab::Flow => return,
         };
         let current = panes.iter().position(|p| *p == self.focus).unwrap_or(0);
         self.focus = panes[(current as isize + delta).rem_euclid(panes.len() as isize) as usize];
@@ -943,17 +981,18 @@ impl App {
         }
         self.save_tab();
         let state = match tab {
-            ViewTab::Sessions => &self.sessions_state,
-            ViewTab::Dates => &self.dates_state,
-            ViewTab::Models => &self.models_state,
-        }
-        .clone();
+            ViewTab::Sessions => self.sessions_state.clone(),
+            ViewTab::Dates => self.dates_state.clone(),
+            ViewTab::Models => self.models_state.clone(),
+            ViewTab::Overview | ViewTab::Flow => TabState::new(PaneFocus::Details),
+        };
         self.tab = tab;
         self.selected_session = state.selected_session;
         self.sort = state.sort;
         self.focus = state.focus;
         self.session_list_state = state.list;
         self.detail_scroll = state.detail_scroll;
+        self.treemap = state.treemap;
         self.detail_total_lines = 0;
         self.detail_viewport_height = 0;
         self.detail_max_scroll = 0;
@@ -966,11 +1005,13 @@ impl App {
             focus: self.focus,
             list: self.session_list_state,
             detail_scroll: self.detail_scroll,
+            treemap: self.treemap,
         };
         match self.tab {
             ViewTab::Sessions => self.sessions_state = state,
             ViewTab::Dates => self.dates_state = state,
             ViewTab::Models => self.models_state = state,
+            ViewTab::Overview | ViewTab::Flow => {}
         }
     }
     pub fn toggle_sort(&mut self) {
@@ -1202,7 +1243,9 @@ impl App {
         self.session_list_state
             .select(self.selected_filtered_position());
         self.detail_scope = match self.tab {
-            ViewTab::Sessions | ViewTab::Models => DetailScope::All,
+            ViewTab::Sessions | ViewTab::Models | ViewTab::Overview | ViewTab::Flow => {
+                DetailScope::All
+            }
             ViewTab::Dates => self.selected_date.unwrap_or(DetailScope::All),
         };
         // Only the Models view interprets search text as a model name. The

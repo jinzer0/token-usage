@@ -1,6 +1,6 @@
 [package]
 name = "token-usage"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 
 [dependencies]
@@ -10,10 +10,13 @@ clap = { version = "4", features = ["derive"] }
 crossterm = "0.28"
 dirs = "6"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_28", "underline-color", "layout-cache", "unstable-rendered-line-info"] }
+ratatui-widgettable = "0.1.2"
+ratcn = { version = "0.2.0", default-features = false }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+tui-chart = { version = "0.7.4", default-features = false }
 unicode-segmentation = "1"
 unicode-width = "0.2"
 walkdir = "2"
