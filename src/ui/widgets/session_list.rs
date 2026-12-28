@@ -21,6 +21,7 @@ use ratatui_widgettable::{Cell, Row, Table};
 enum Column {
     Index,
     Name,
+    Project,
     Client,
     Activity,
     Gauge,
@@ -38,6 +39,7 @@ fn columns(
     count: usize,
     sessions: bool,
     days: usize,
+    has_projects: bool,
 ) -> Vec<(Column, usize)> {
     use Column::*;
     let index = count.to_string().len().max(2);
@@ -61,20 +63,35 @@ fn columns(
     let client = reserve(true, 8, 12);
     let cache = reserve(sessions, 5, 12);
     let mut gauge = reserve(cache > 0, 10, 11);
-    let last = reserve(true, 7, if sessions { 16 } else { 9 });
-    let share = reserve(sessions, 6, 15);
-    if activity > 0 && days > 1 && name >= 23 {
+    // Leave room for e.g. "api-gateway · 12/24 14:32" before expanding
+    // sparklines or adding secondary metrics to a project roster.
+    let project = reserve(has_projects, 12, 25);
+    let last = reserve(
+        true,
+        7,
+        if has_projects {
+            25
+        } else if sessions {
+            16
+        } else {
+            9
+        },
+    );
+    let share = reserve(sessions, 6, if has_projects { 25 } else { 15 });
+    let name_floor = if has_projects { 25 } else { 17 };
+    if activity > 0 && days > 1 && name >= name_floor + 6 {
         activity += 6;
         name -= 6;
     }
     if gauge > 0 {
-        let extra = name.saturating_sub(21).min(6);
+        let extra = name.saturating_sub(name_floor.max(21)).min(6);
         gauge += extra;
         name -= extra;
     }
     [
         (Index, index),
         (Name, name),
+        (Project, project),
         (Client, client),
         (Activity, activity),
         (Gauge, gauge),
@@ -117,6 +134,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
 
     // One scale and denominator for the entire filtered roster, even after
     // scrolling. Only retain and format the visible sessions.
+    let mut has_projects = false;
     let mut peak = 0;
     let mut largest = 0;
     let mut total = 0u128;
@@ -128,6 +146,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
             total += u128::from(t.total_tokens);
         }
         let session = &app.snapshot.sessions[idx];
+        has_projects |= session.workspace.is_some();
         let values = activity(session, &days);
         peak = peak.max(values.into_iter().max().unwrap_or(0));
         if visible.contains(&pos) {
@@ -138,7 +157,14 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
     let token_width = format::token_count(largest)
         .len()
         .max(if largest >= 999_950_000 { 7 } else { 6 });
-    let cols = columns(width, token_width, count, sessions, days.len());
+    let cols = columns(
+        width,
+        token_width,
+        count,
+        sessions,
+        days.len(),
+        has_projects,
+    );
     if !cols.iter().any(|&(col, _)| col == Column::Activity) {
         days.clear();
     }
@@ -162,6 +188,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
     let header = Row::new(cols.iter().map(|&(col, w)| match col {
         Column::Index => format::pad_left("#", w),
         Column::Name => "Session".into(),
+        Column::Project => "Project".into(),
         Column::Client => "Client".into(),
         Column::Activity if w >= 11 => format!("{}d activity", days.len()),
         Column::Activity => format!("{}d use", days.len()),
@@ -204,11 +231,13 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
                 } else {
                     format!("{:0w$}", pos + 1)
                 }),
-                Column::Name => Cell::from(format::truncate_ellipsis(
-                    session.name.as_deref().unwrap_or(&session.key.id.0),
+                Column::Name => {
+                    Cell::from(format::session_label_at_width(session, w)).style(emphasis)
+                }
+                Column::Project => Cell::from(format::truncate_ellipsis(
+                    format::project_name(session).as_deref().unwrap_or("—"),
                     w,
-                ))
-                .style(emphasis),
+                )),
                 Column::Client => Cell::from(client).style(accent),
                 Column::Activity => {
                     // Keep small nonzero days visible. On wider panels insert a
@@ -282,13 +311,23 @@ mod tests {
     #[test]
     fn roster_keeps_index_and_totals_aligned_as_widgets_expand() {
         for width in 26..140 {
-            let cols = columns(width, 6, 21, true, 7);
+            let cols = columns(width, 6, 21, true, 7, true);
             assert_eq!(
                 cols.iter().map(|&(_, size)| size).sum::<usize>() + (cols.len() - 1) * GAP,
                 width
             );
             assert!(cols.contains(&(Column::Tokens, 6)));
         }
+    }
+
+    #[test]
+    fn project_roster_prioritizes_timestamp_over_extra_chart_width() {
+        let cols = columns(106, 6, 10, true, 7, true);
+        assert!(cols.contains(&(Column::Project, 12)));
+        assert!(
+            cols.iter()
+                .any(|&(col, width)| col == Column::Name && width >= 25)
+        );
     }
 
     #[test]
@@ -338,6 +377,31 @@ mod tests {
                 .collect();
             assert!(!header.contains("7d") && !header.contains("Cache"));
         }
+    }
+
+    #[test]
+    fn wide_roster_includes_projects_and_never_expands_unnamed_session_ids() {
+        let mut snapshot = crate::ui::app::daily_test_snapshot([true; 3]);
+        let row = &mut snapshot.sessions[0];
+        let uuid = "01234567-abcd-4987-ba98-0123456789ab";
+        row.key.id.0 = uuid.into();
+        row.workspace = Some("/work/api".into());
+        row.started_at = None;
+        let mut app = App::new(snapshot);
+        let mut terminal = Terminal::new(TestBackend::new(160, 4)).unwrap();
+        terminal
+            .draw(|frame| render(frame, frame.area(), &mut app, &Theme::default()))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("Project") && text.contains("api"));
+        assert!(text.contains("01234567…") && !text.contains(uuid));
+        assert!(text.contains("Cache read") && text.contains("Tokens") && text.contains("Share"));
     }
 
     #[test]

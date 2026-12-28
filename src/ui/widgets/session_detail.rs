@@ -208,8 +208,7 @@ fn detail_lines_with_data(
     } = inspector;
     let mut lines = Vec::new();
     let total = format!("Total {}", tokens.total_tokens);
-    let full_name = session.name.as_deref().unwrap_or(&session.key.id.0);
-    let name = format::truncate_ellipsis(full_name, width.saturating_sub(total.len() + 2));
+    let name = format::session_label_at_width(session, width.saturating_sub(total.len() + 2));
     let name_width = format::display_width(&name);
     lines.push(Line::from(vec![
         Span::styled(name, theme.title()),
@@ -331,10 +330,9 @@ fn detail_lines_with_data(
             theme.muted_text(),
         ));
     }
-    if session.started_at.is_some() || session.name.is_some() || session.last_used_at.is_some() {
-        lines.push(Line::styled("─".repeat(width), theme.border()));
-    }
-    if let Some(workspace) = &session.workspace {
+    lines.push(Line::styled("─".repeat(width), theme.border()));
+    let workspace = session.workspace.as_deref().map(format::single_line);
+    if let Some(workspace) = &workspace {
         lines.push(Line::styled(
             format::truncate_ellipsis(
                 &format!("Workspace {}", format::shorten_home(workspace)),
@@ -380,20 +378,19 @@ fn detail_lines_with_data(
             theme.muted_text(),
         ));
     }
-    if name_width < format::display_width(full_name) && session.name.is_some() {
-        lines.push(Line::styled(full_name.to_owned(), theme.primary_text()));
+    let full_name = format::session_label(session);
+    if name_width < format::display_width(&full_name) {
+        lines.push(Line::styled(full_name, theme.primary_text()));
     }
-    if let Some(workspace) = &session.workspace
+    if let Some(workspace) = &workspace
         && format::display_width(&format::shorten_home(workspace)) + 10 > width
     {
         lines.push(Line::styled(workspace.clone(), theme.muted_text()));
     }
-    if session.name.is_some() || name_width < format::display_width(full_name) {
-        lines.push(Line::styled(
-            format!("ID {}", session.key.id.0),
-            theme.muted_text(),
-        ));
-    }
+    lines.push(Line::styled(
+        format!("ID {}", format::single_line(&session.key.id.0)),
+        theme.muted_text(),
+    ));
     lines
 }
 
@@ -902,6 +899,39 @@ mod tests {
         assert!(summary(&mut app).contains("25% of usage"));
         app.client_filter = crate::ui::app::ClientScope::Gjc;
         assert!(summary(&mut app).contains("100% of usage"));
+    }
+
+    #[test]
+    fn narrow_inspector_wraps_full_id_at_end_of_scrollable_metadata() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut snapshot = crate::ui::app::daily_test_snapshot([true; 3]);
+        let uuid = "01234567-abcd-4987-ba98-0123456789ab";
+        snapshot.sessions[0].key.id.0 = uuid.into();
+        let mut app = App::new(snapshot);
+        app.detail_scroll = usize::MAX;
+        let mut terminal = Terminal::new(TestBackend::new(30, 10)).unwrap();
+        terminal
+            .draw(|frame| {
+                render(
+                    frame,
+                    frame.area(),
+                    &mut app,
+                    &Theme::default(),
+                    LayoutMode::Medium,
+                )
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(
+            text.replace(' ', "").contains(&format!("ID{uuid}")),
+            "{text}"
+        );
     }
 
     #[test]

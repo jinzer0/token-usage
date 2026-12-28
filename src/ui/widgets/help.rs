@@ -25,7 +25,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
             hint(
                 theme,
                 "5 / 6",
-                "Overview / Flow · client and period filters",
+                "Overview / Flow · j/k focus model, Esc clear",
             ),
             hint(theme, "Tab / ←→", "focus pane · j/k or ↑↓ move"),
             hint(theme, "g / G", "first / last item · PgUp/PgDn page"),

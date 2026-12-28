@@ -77,6 +77,9 @@ where
     }
     match key.code {
         KeyCode::Char('q') => return Ok(true),
+        KeyCode::Esc if app.tab == ViewTab::Flow && app.flow_focus.is_some() => {
+            app.flow_focus = None;
+        }
         KeyCode::Esc => {
             if app.search.mode == SearchMode::Confirmed || !app.search.query.is_empty() {
                 app.cancel_search();
@@ -106,6 +109,17 @@ where
         KeyCode::Char('F') | KeyCode::Char('n') => app.start_period_input(),
         KeyCode::Char('?') => app.help_visible = true,
         KeyCode::Char('r') => on_reload(app),
+        _ if app.tab == ViewTab::Flow => match key.code {
+            KeyCode::Down | KeyCode::Right | KeyCode::Char('j') => app.move_flow(1),
+            KeyCode::Up | KeyCode::Left | KeyCode::Char('k') => app.move_flow(-1),
+            KeyCode::Home | KeyCode::Char('g') => {
+                app.flow_focus = app.flow_nodes.first().map(|(name, _)| name.clone());
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                app.flow_focus = app.flow_nodes.last().map(|(name, _)| name.clone());
+            }
+            _ => {}
+        },
         _ if app.tab.is_dashboard() => {}
         KeyCode::BackTab | KeyCode::Left => app.move_focus(-1),
         KeyCode::Tab if key.modifiers.contains(KeyModifiers::SHIFT) => app.move_focus(-1),
@@ -156,7 +170,9 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent, area: Rect) -> bool {
             } else if l.models.is_some_and(|r| contains(r, col, row)) {
                 app.move_model(delta);
             } else if contains(l.detail, col, row) {
-                if delta > 0 {
+                if app.tab == ViewTab::Flow {
+                    app.move_flow(delta);
+                } else if delta > 0 {
                     app.scroll_down();
                 } else {
                     app.scroll_up();
@@ -175,7 +191,15 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent, area: Rect) -> bool {
                 }
                 return true;
             }
-            if let Some(chart) = l.chart
+            if app.tab == ViewTab::Flow && l.detail.contains(position) {
+                if let Some((name, _)) = app
+                    .flow_nodes
+                    .iter()
+                    .find(|(_, rect)| rect.contains(position))
+                {
+                    app.flow_focus = (app.flow_focus.as_ref() != Some(name)).then(|| name.clone());
+                }
+            } else if let Some(chart) = l.chart
                 && !app.treemap
                 && chart.contains(position)
             {
@@ -277,6 +301,54 @@ mod tests {
             },
             area,
         );
+    }
+
+    #[test]
+    fn flow_focus_follows_rendered_order_and_stays_in_its_workspace() {
+        let snapshot = daily_test_snapshot([true; 3]);
+        let mut app = App::with_snapshots(snapshot.clone(), snapshot, None, false);
+        let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
+        let mut draw = |app: &mut App| {
+            terminal
+                .draw(|frame| crate::ui::widgets::render(frame, app))
+                .unwrap()
+                .area
+        };
+        app.switch_main_tab(ViewTab::Flow);
+        let area = draw(&mut app);
+        assert_eq!(app.flow_nodes.len(), 3);
+        let (first, rect) = app.flow_nodes[0].clone();
+        let second = app.flow_nodes[1].0.clone();
+        let mut mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y + rect.height / 2,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(handle_mouse(&mut app, mouse, area));
+        assert_eq!(app.flow_focus.as_ref(), Some(&first));
+        draw(&mut app);
+        mouse.kind = MouseEventKind::ScrollDown;
+        assert!(handle_mouse(&mut app, mouse, area));
+        assert_eq!(app.flow_focus.as_ref(), Some(&second));
+        app.switch_claude_subview(ViewTab::Flow);
+        draw(&mut app);
+        assert!(app.flow_focus.is_none());
+        app.switch_main_tab(ViewTab::Flow);
+        draw(&mut app);
+        assert_eq!(app.flow_focus.as_ref(), Some(&second));
+        let press =
+            |app: &mut App, code| handle_key(app, key(code), &mut || unreachable!()).unwrap();
+        assert!(!press(&mut app, KeyCode::Char('k')));
+        assert_eq!(app.flow_focus.as_ref(), Some(&first));
+        assert!(!press(&mut app, KeyCode::Esc));
+        assert!(app.flow_focus.is_none());
+        assert!(!press(&mut app, KeyCode::Down));
+        assert_eq!(app.flow_focus.as_ref(), Some(&first));
+        app.replace_snapshot(daily_test_snapshot([false; 3]));
+        draw(&mut app);
+        assert!(app.flow_focus.is_none());
+        assert!(app.flow_nodes.is_empty());
     }
 
     #[test]
@@ -416,7 +488,7 @@ mod tests {
         app.switch_main_tab(ViewTab::Dates);
         click_rendered_label(&mut app, 80, 5, "03/10");
         assert_eq!(app.selected_date_position(), Some(1));
-        click_rendered_label(&mut app, 80, 9, "daily-session");
+        click_rendered_label(&mut app, 80, 9, "daily-se…");
         assert_eq!(app.focus, PaneFocus::Sessions);
         click_rendered_label(&mut app, 80, 0, "3 Models");
         click_at_size(&mut app, 120, 26, 13, "day-new");

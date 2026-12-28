@@ -75,6 +75,7 @@ fn paint(frame: &mut Frame<'_>, app: &mut App, theme: &Theme) {
     frame.buffer_mut().set_style(area, theme.surface());
     let layout = layout::calculate(area, app.tab);
     if layout.mode == layout::LayoutMode::TooSmall {
+        app.flow_nodes.clear();
         let message = match app.tab {
             ViewTab::Dates => {
                 "Enlarge terminal for Dates\nMinimum: 80x16 or 110x12\n1 Sessions · ? help · q quit"
