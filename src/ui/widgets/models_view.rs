@@ -1,8 +1,9 @@
-use super::scrollable_detail;
+use super::{scrollable_detail, table, treemap};
 use crate::{
+    aggregate::EffortStats,
     domain::Client,
     ui::{
-        app::{App, DailyTrendPoint, ModelAggregateRow, PaneFocus, PeriodFilter},
+        app::{App, DailyTrendPoint, ModelAggregateRow, ModelSort, PaneFocus, PeriodFilter},
         format,
         layout::AppLayout,
         theme::Theme,
@@ -11,19 +12,30 @@ use crate::{
 use chrono::{Days, NaiveDate};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Margin, Rect},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph, Sparkline, Wrap},
+    widgets::{Block, List, ListItem, Paragraph, Wrap},
 };
+use std::collections::HashMap;
 
 pub fn render(frame: &mut Frame<'_>, layout: AppLayout, app: &mut App, theme: &Theme) {
     // Search narrows the ranking and trend. Shares still use the entire client/period scope.
     let total = app.filtered_total_tokens();
     if let Some(chart_area) = layout.chart {
-        render_overview(frame, chart_area, app, theme, total);
+        if app.treemap {
+            render_overview(frame, chart_area, app, theme, total);
+        } else {
+            let (history, map) = treemap::chart_split(chart_area);
+            render_overview(frame, history, app, theme, total);
+            treemap::render(frame, map, app, theme, false);
+        }
     }
     if let Some(models_area) = layout.models {
-        render_models_list(frame, models_area, app, theme, total);
+        if app.treemap {
+            treemap::render_expanded(frame, models_area, app, theme);
+        } else {
+            render_models_list(frame, models_area, app, theme, total);
+        }
     }
     render_model_detail(frame, layout.detail, app, theme, total);
 }
@@ -43,39 +55,44 @@ fn share_strip(
 }
 
 fn render_overview(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, total: u64) {
-    let area = area.inner(ratatui::layout::Margin::new(1, 0));
+    let area = area.inner(Margin::new(2, 0));
     let width = area.width as usize;
     let client = if app.is_claude_workspace() {
         "Claude"
     } else {
         app.client_filter.label()
     };
-    let scope = format!("{client} / {}", app.period_filter.label());
+    let scope = match (client, app.period_filter) {
+        ("All", PeriodFilter::All) => "All clients".to_owned(),
+        ("All", period) => period.label().into_owned(),
+        (_, PeriodFilter::All) => client.to_owned(),
+        (_, period) => format!("{client} · {}", period.label()),
+    };
     let heading = Line::from(vec![
         Span::styled("MODEL SHARE", theme.title()),
         Span::styled(format!("  /  {scope}"), theme.muted_text()),
     ]);
-    let count = Line::from(vec![
-        Span::styled(format::token_count(total), theme.number()),
-        Span::styled(" tokens", theme.muted_text()),
-    ])
-    .right_aligned();
+    let mut legend = Line::default();
+    let remaining = width.saturating_sub(heading.width() + 3);
+    for (index, row) in app.model_rows.iter().take(3).enumerate() {
+        let label = format!(
+            "  {} {}",
+            theme.series_mark(index),
+            format::truncate_ellipsis(&row.model, 19)
+        );
+        if legend.width() + format::display_width(&label) > remaining {
+            break;
+        }
+        legend.push_span(Span::styled(label, theme.series(index)));
+    }
     let mut rows = area.rows();
     let Some(first) = rows.next() else { return };
     frame.render_widget(heading, first);
-    frame.render_widget(count, first);
+    frame.render_widget(legend.right_aligned(), first);
     let Some(second) = rows.next() else { return };
     frame.render_widget(share_strip(&app.model_rows, total, width, theme), second);
-    if area.height >= 5
-        && let Some(axis) = rows.next()
-    {
-        for label in [
-            Line::raw("0%"),
-            Line::raw("50%").centered(),
-            Line::raw("100%").right_aligned(),
-        ] {
-            frame.render_widget(label.style(theme.muted_text()), axis);
-        }
+    if area.height >= 6 {
+        rows.next();
     }
     let Some(header) = rows.next() else { return };
     let mut spans = vec![Span::styled("Daily Trend", theme.title())];
@@ -88,37 +105,40 @@ fn render_overview(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, 
         return;
     };
     let (values, avg) = chart_values(&app.trend_points, app.period_filter, app.trend_today, width);
-    spans.extend([
-        Span::styled(
-            format!("  peak {} {}", peak.day, format::token_count(peak.tokens)),
-            theme.chart_peak(),
-        ),
-        Span::styled(
-            format!("  ·  avg {}/d", format::token_count(avg)),
-            theme.muted_text(),
-        ),
+    let high = format!("peak {} {}", peak.day, format::token_count(peak.tokens));
+    let average = format!("avg {}/d", format::token_count(avg));
+    let metrics = Line::from(vec![
+        Span::styled(high, theme.chart_peak()),
+        Span::styled(format!("  ·  {average}"), theme.muted_text()),
     ]);
-    frame.render_widget(Line::from(spans), header);
-    if let Some(start) = rows.next() {
-        let chart = Rect::new(start.x, start.y, start.width, area.bottom() - start.y);
-        // Expand short histories into separated bars, keeping long ones at one day per column.
-        let columns = values.len();
-        let data = if columns > 0 && width >= 3 * columns {
-            (0..width)
-                .map(|x| {
-                    let day = x * columns / width;
-                    if (x + 1) * columns / width != day {
-                        0
-                    } else {
-                        values[day]
-                    }
-                })
-                .collect()
+    let Some(chart) = rows.next() else { return };
+    // Give short histories enough horizontal space to see changes. Preserve
+    // one cell per day for longer windows, including days without records.
+    let offset = metrics.width() + 5;
+    let available = width.saturating_sub(offset);
+    if values.len() >= 2 && available >= values.len().max(20) {
+        frame.render_widget(Line::from(spans), header);
+        frame.render_widget(metrics, chart);
+        let plot = Rect::new(header.x + offset as u16, header.y, available as u16, 2);
+        super::charts::trend(frame, plot, &values, theme);
+    } else {
+        if spans.iter().map(Span::width).sum::<usize>() + 2 + metrics.width() <= width {
+            spans.push(Span::raw("  "));
+            spans.extend(metrics.spans);
+        } else if let Some(spark_row) = rows.next() {
+            frame.render_widget(Line::from(spans), header);
+            frame.render_widget(metrics, chart);
+            frame.render_widget(
+                Line::styled(super::charts::spark(&values), theme.chart_bar()),
+                spark_row,
+            );
+            return;
         } else {
-            values
-        };
+            spans.push(Span::styled(format!("  {average}"), theme.muted_text()));
+        }
+        frame.render_widget(Line::from(spans), header);
         frame.render_widget(
-            Sparkline::default().data(&data).style(theme.chart_bar()),
+            Line::styled(super::charts::spark(&values), theme.chart_bar()),
             chart,
         );
     }
@@ -159,36 +179,36 @@ fn chart_values(
     (values, avg)
 }
 
-// Use a second line for each meter when at least three complete items fit.
-fn list_geometry(area: Rect) -> (Rect, u16) {
-    let mut body = area.inner(ratatui::layout::Margin::new(1, 1));
-    body.y += 1;
-    body.height = body.height.saturating_sub(1);
-    let height = if body.height >= 6 { 2 } else { 1 };
-    body.height -= body.height % height;
-    (body, height)
-}
-
-pub(crate) fn row_at(area: Rect, row: u16) -> Option<usize> {
-    let (body, height) = list_geometry(area);
-    (body.y..body.bottom())
-        .contains(&row)
-        .then(|| ((row - body.y) / height) as usize)
-}
-
-// Fractional blocks keep small shares visible even in the compact table.
-fn meter_bar(part: u64, total: u64, width: usize) -> String {
-    let ticks = if total == 0 {
-        0
-    } else {
-        (u128::from(part.min(total)) * width as u128 * 8 / u128::from(total)) as usize
-    };
-    let mut bar = "█".repeat(ticks / 8);
-    if !ticks.is_multiple_of(8) {
-        bar.push([' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'][ticks % 8]);
+// Aggregate each day's buckets once for all matching models. The shared peak
+// lets a cell be compared across rows as well as across calendar days.
+fn model_activity<'a>(app: &'a App, days: &[NaiveDate]) -> (HashMap<&'a str, [u64; 7]>, u64) {
+    let mut activity = HashMap::new();
+    if days.is_empty() {
+        return (activity, 0);
     }
-    bar.push_str(&"░".repeat(width - ticks.div_ceil(8)));
-    bar
+    for row in &app.model_rows {
+        activity.insert(row.model.as_str(), [0u64; 7]);
+    }
+    let mut peak = 0;
+    let dates = &app.snapshot.dates;
+    for (column, &day) in days.iter().enumerate() {
+        let Ok(index) = dates.binary_search_by(|d| Some(day).cmp(&d.day)) else {
+            continue;
+        };
+        for entry in &dates[index].sessions {
+            let session = &app.snapshot.sessions[entry.session_index];
+            if !app.client_filter.matches(session.key.client) {
+                continue;
+            }
+            for model in &session.daily[entry.day_index].models {
+                if let Some(values) = activity.get_mut(model.model.as_str()) {
+                    values[column] = values[column].saturating_add(model.tokens.total_tokens);
+                    peak = peak.max(values[column]);
+                }
+            }
+        }
+    }
+    (activity, peak)
 }
 
 fn padded_name(name: &str, width: usize) -> String {
@@ -200,37 +220,21 @@ fn padded_name(name: &str, width: usize) -> String {
 fn render_models_list(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme, total: u64) {
     let focused = app.focus == PaneFocus::Models;
     let selected = app.selected_model_position();
-    let (body, height) = list_geometry(area);
+    let body = table::body(area);
+    if body.is_empty() {
+        return;
+    }
     let width = body.width as usize;
-    let search = if app.search.query.is_empty() {
-        String::new()
-    } else {
-        format!(" /{}", app.search.query)
-    };
-    let arrow = if app.model_sort == crate::ui::app::ModelSort::Name {
+    let mut title = format!("Models ({})", app.model_rows.len());
+    if !app.search.query.is_empty() {
+        title.push_str(&format!(" /{}", app.search.query));
+    }
+    let arrow = if app.model_sort == ModelSort::Name {
         "↑"
     } else {
         "↓"
     };
-    let title = format!(
-        " Models{search} ({}) · {} {arrow} ",
-        app.model_rows.len(),
-        app.model_sort.label()
-    );
-    frame.render_widget(
-        Block::bordered()
-            .style(theme.surface())
-            .border_style(if focused {
-                theme.border_focused()
-            } else {
-                theme.border()
-            })
-            .title(title),
-        area,
-    );
-
-    let compact = height == 1;
-
+    let sort = format!("{} {arrow}", app.model_sort.label());
     let sessions = app
         .model_rows
         .iter()
@@ -245,80 +249,140 @@ fn render_models_list(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &
         .max()
         .unwrap_or(0)
         .max(6);
-    let available = width.saturating_sub(2 + sessions + tokens + 5 + 3);
-    // Keep the model identifiable before adding an inline bar.
-    let meter = if compact && available >= 17 {
-        (available - 12).min(12)
+    let rank = if width >= 45 {
+        app.model_rows.len().to_string().len().max(2)
     } else {
-        0
+        1
     };
-    let name_width = available - meter - usize::from(meter > 0);
-    let header = format!(
-        "  {}{} {:>sessions$} {:>tokens$} Share",
-        padded_name("Model", name_width),
-        " ".repeat(meter + usize::from(meter > 0)),
-        if sessions >= 8 { "Sessions" } else { "Sess" },
-        "Tokens"
-    );
-    frame.render_widget(
-        Line::styled(header, theme.muted_text()),
-        Rect::new(body.x, body.y - 1, body.width, 1),
-    );
+    let gap = if rank == 1 { " " } else { "  " };
+    // Reserve a gap before sessions, tokens and share, plus five cells for share.
+    let room = width.saturating_sub(rank + gap.len() + sessions + tokens + 8);
+    let mut days = app.recent_days();
+    // Preserve a useful model name. In breakdown mode prioritize the token
+    // components, then use the remaining room for the calendar.
+    let extra = room.saturating_sub(15);
+    // A rounded component (e.g. 1000.0M) can be wider than its total (1.00B).
+    let components = |row: &ModelAggregateRow| {
+        [
+            row.tokens.input_total,
+            row.tokens.output_total,
+            row.tokens.cache_read,
+        ]
+    };
+    let mut widths = [6; 3];
+    for row in &app.model_rows {
+        for (width, value) in widths.iter_mut().zip(components(row)) {
+            *width = (*width).max(format::token_count(value).len());
+        }
+    }
+    let part_width = |n| widths[..n].iter().sum::<usize>() + n;
+    let parts = match extra {
+        n if n >= part_width(3) + days.len() * 3 => 3,
+        n if app.breakdown && n >= part_width(3) => 3,
+        n if app.breakdown && n >= part_width(2) => 2,
+        _ => 0,
+    };
+    let part_width = part_width(parts);
+    let day_width = (extra - part_width)
+        .checked_div(days.len())
+        .unwrap_or_default()
+        .saturating_sub(1)
+        .min(4);
+    if day_width == 0 {
+        days.clear();
+    }
+    let name_width = room - days.len() * (day_width + 1) - part_width;
+    let visible = table::visible_rows(&mut app.model_list_state, app.model_rows.len(), body.height);
+    let (activity, peak) = model_activity(app, &days);
+    let title = table::heading(&title, &sort, &days, width, focused, theme);
+    let sorted = |column| {
+        if app.model_sort == column {
+            theme.selected_row()
+        } else {
+            theme.header()
+        }
+    };
+    let mut labels = Line::from(vec![
+        Span::styled(format!("{:>rank$}{gap}", "#"), theme.muted_text()),
+        Span::styled(padded_name("Model", name_width), sorted(ModelSort::Name)),
+    ]);
+    if !days.is_empty() {
+        labels.push_span(" ");
+        labels
+            .spans
+            .extend(table::heat_labels(&days, day_width).spans);
+    }
+    labels.push_span(Span::styled(
+        format!(
+            " {:>sessions$}",
+            if sessions >= 8 { "Sessions" } else { "Sess" }
+        ),
+        sorted(ModelSort::Sessions),
+    ));
+    for (label, width) in ["Input", "Output", "Cache"]
+        .into_iter()
+        .zip(widths)
+        .take(parts)
+    {
+        labels.push_span(Span::styled(format!(" {label:>width$}"), theme.header()));
+    }
+    labels.push_span(Span::styled(
+        format!(" {:>tokens$}", "Tokens"),
+        sorted(ModelSort::Tokens),
+    ));
+    labels.push_span(Span::styled(" Share", theme.header()));
+    table::render_header(frame, area, title, labels, theme);
 
-    let highlight = if focused {
-        theme.selected_row_focused()
-    } else {
-        theme.selected_row_unfocused()
-    };
-    let items = app.model_rows.iter().enumerate().map(|(pos, row)| {
+    let items = visible.map(|pos| {
+        let row = &app.model_rows[pos];
         let active = Some(pos) == selected;
-        let color = theme.series(pos);
+        let style = |base| {
+            if active {
+                theme.selection(focused)
+            } else {
+                base
+            }
+        };
+        let index = if active {
+            "›".into()
+        } else if rank == 1 {
+            String::new()
+        } else {
+            format!("{:02}", pos + 1)
+        };
         let mut spans = vec![
-            Span::styled(if active { "▶ " } else { "■ " }, color),
+            Span::styled(format!("{index:>rank$}{gap}"), style(theme.muted_text())),
             Span::styled(
                 padded_name(&row.model, name_width),
-                if active {
-                    theme.title()
-                } else {
-                    theme.primary_text()
-                },
+                style(theme.primary_text()),
             ),
         ];
-        let amount = row.tokens.total_tokens;
-        if meter > 0 {
+        if let Some(values) = activity.get(row.model.as_str()) {
+            spans.push(Span::raw(" "));
+            spans.extend(table::heat_row(theme, &values[..days.len()], peak, day_width).spans);
+        }
+        spans.push(Span::styled(
+            format!(" {:>sessions$}", row.session_count),
+            style(theme.header()),
+        ));
+        let stats = &row.tokens;
+        for (value, width) in components(row).into_iter().zip(widths).take(parts) {
             spans.push(Span::styled(
-                format!(" {}", meter_bar(amount, total, meter)),
-                color,
+                format!(" {:>width$}", format::token_count(value)),
+                style(theme.header()),
             ));
         }
-        spans.extend([
-            Span::styled(
-                format!(" {:>sessions$}", row.session_count),
-                theme.muted_text(),
-            ),
-            Span::styled(
-                format!(" {:>tokens$}", format::token_count(amount)),
-                theme.number(),
-            ),
-            Span::styled(format!(" {:>5}", format::percentage(amount, total)), color),
-        ]);
-        if active {
-            for span in &mut spans {
-                span.style = span.style.patch(highlight);
-            }
-        }
-        let mut lines = vec![Line::from(spans)];
-        if !compact {
-            let tags = format_client_tags(&row.clients);
-            let bar = meter_bar(amount, total, width.saturating_sub(3 + tags.len()));
-            lines.push(Line::from(vec![
-                Span::styled(format!("  {bar} "), color),
-                Span::styled(tags, theme.muted_text()),
-            ]));
-        }
-        ListItem::new(lines)
+        spans.push(Span::styled(
+            format!(" {:>tokens$}", format::token_count(stats.total_tokens)),
+            style(theme.number()),
+        ));
+        spans.push(Span::styled(
+            format!(" {:>5}", format::percentage(stats.total_tokens, total)),
+            style(theme.series(pos)),
+        ));
+        ListItem::new(Line::from(spans).style(style(theme.muted_text())))
     });
-    frame.render_stateful_widget(List::new(items), body, &mut app.model_list_state);
+    frame.render_widget(List::new(items), body);
 }
 
 fn render_model_detail(
@@ -328,8 +392,12 @@ fn render_model_detail(
     theme: &Theme,
     filtered_total: u64,
 ) {
-    let viewport_height = area.height.saturating_sub(2) as usize;
-    let inner_width = area.width.saturating_sub(2);
+    let inner = area.inner(Margin::new(2, 0));
+    if inner.height < 3 || inner.width == 0 {
+        return;
+    }
+    frame.render_widget(Block::default().style(theme.band()), area);
+    let viewport_height = (inner.height - 2) as usize;
     let Some(row) = app.selected_model_row() else {
         app.set_detail_metrics(0, viewport_height);
         let msg = if app.snapshot.sessions.is_empty() {
@@ -337,77 +405,68 @@ fn render_model_detail(
         } else {
             "No models match current filter. Press Esc to clear search or c/f to reset filters."
         };
-        frame.render_widget(
-            Paragraph::new(msg).wrap(Wrap { trim: false }).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(if app.focus == PaneFocus::Details {
-                        theme.border_focused()
-                    } else {
-                        theme.border()
-                    })
-                    .title("Model Detail"),
-            ),
-            area,
-        );
+        frame.render_widget(Paragraph::new(msg).wrap(Wrap { trim: false }), inner);
         return;
     };
-
-    let color = theme.series(app.selected_model_position().unwrap_or_default());
-    let title = format::truncate_ellipsis(&row.model, area.width.saturating_sub(4) as usize);
-    let lines = model_detail_lines(
-        row,
-        filtered_total,
-        app.breakdown,
-        theme,
-        inner_width as usize,
-        color,
+    let width = usize::from(inner.width);
+    let focused = app.focus == PaneFocus::Details;
+    let title = format::truncate_ellipsis(&row.model, width);
+    frame.render_widget(
+        Line::styled(
+            title,
+            if focused {
+                theme.focused_title()
+            } else {
+                theme.title()
+            },
+        ),
+        Rect::new(inner.x, inner.y, inner.width, 1),
     );
-    let mut block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(if app.focus == PaneFocus::Details {
-            theme.border_focused()
+    let lines = model_detail_lines(app, row, filtered_total, theme, width, inner.height >= 10);
+    let paragraph = scrollable_detail(app, lines, inner.width, viewport_height);
+    frame.render_widget(
+        paragraph,
+        Rect::new(inner.x, inner.y + 1, inner.width, viewport_height as u16),
+    );
+    let status = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
+    super::render_scroll_indicator(frame, status, app, theme);
+}
+
+// Only the selected model needs daily lookups. Keep calendar gaps visible.
+fn model_calendar(app: &App, model: &str, theme: &Theme) -> Option<Line<'static>> {
+    let days = app.recent_days();
+    let first = days.first()?;
+    let last = days.last()?;
+    let values: Vec<_> = days
+        .iter()
+        .map(|day| app.model_tokens_on(model, *day))
+        .collect();
+    let peak = values.iter().copied().max().unwrap_or_default();
+    let mut heat = Line::styled(
+        format!("{}–{}  ", first.format("%m/%d"), last.format("%m/%d")),
+        theme.muted_text(),
+    );
+    for (day, value) in days.iter().zip(values) {
+        heat.push_span(Span::styled(
+            day.format("%d").to_string(),
+            theme.heat(value, peak),
+        ));
+        heat.push_span(if theme.monochrome {
+            theme.heat_marker(value, peak)
         } else {
-            theme.border()
-        })
-        .style(theme.surface())
-        .title(Line::styled(format!(" {title} "), color));
-    if format::display_width(&title) + 27 <= area.width as usize
-        && let Some(trend) =
-            super::charts::daily_title(app, theme, |day| app.model_tokens_on(&row.model, day))
-    {
-        block = block.title(trend);
+            " "
+        });
     }
-    let paragraph = scrollable_detail(app, lines, inner_width, viewport_height);
-    let total_lines = app.detail_total_lines;
-    if viewport_height > 0 && total_lines > viewport_height {
-        let start = (app.detail_scroll + 1).min(total_lines);
-        let end = app
-            .detail_scroll
-            .saturating_add(viewport_height)
-            .min(total_lines);
-        let arrow = match (app.detail_scroll > 0, end < total_lines) {
-            (true, true) => " ↕",
-            (false, true) => " ↓",
-            (true, false) => " ↑",
-            (false, false) => "",
-        };
-        block = block.title_bottom(
-            Line::from(format!(" L{start}-{end}/{total_lines}{arrow} "))
-                .right_aligned()
-                .style(theme.muted_text()),
-        );
-    }
-    frame.render_widget(paragraph.block(block), area);
+    Some(heat)
 }
 
 fn model_detail_lines(
+    app: &App,
     row: &ModelAggregateRow,
     filtered_total: u64,
-    breakdown: bool,
     theme: &Theme,
     width: usize,
-    color: ratatui::style::Style,
+    roomy: bool,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let clients = row
@@ -417,21 +476,19 @@ fn model_detail_lines(
         .collect::<Vec<_>>()
         .join(", ");
     let pct = format::percentage(row.tokens.total_tokens, filtered_total);
-    if format::display_width(&row.model) > width.saturating_sub(2) {
-        lines.push(Line::styled(row.model.clone(), color));
-    }
+
     lines.push(Line::from(vec![
         Span::styled(
-            format!(
-                "Total {} ({})",
-                row.tokens.total_tokens,
-                format::token_count(row.tokens.total_tokens)
-            ),
-            theme.number(),
+            format!("{} tokens", row.tokens.total_tokens),
+            theme.selected_row(),
         ),
-        Span::styled(format!("  ·  {pct}"), color),
+        Span::styled(format!("  ·  {pct}"), theme.header()),
     ]));
-    lines.push(Line::styled(
+    if app.breakdown {
+        push_components(&mut lines, row, theme, width);
+        lines.push(Line::default());
+    }
+    let metadata = Line::styled(
         format!(
             "{clients} · {} session{} · {} record{}",
             row.session_count,
@@ -440,7 +497,11 @@ fn model_detail_lines(
             if row.record_count == 1 { "" } else { "s" }
         ),
         theme.muted_text(),
-    ));
+    );
+    let mut metadata = std::iter::once(metadata).chain(model_calendar(app, &row.model, theme));
+    if roomy {
+        lines.extend(&mut metadata);
+    }
     let cache_denom = row.tokens.input_total.max(
         row.tokens
             .input_uncached
@@ -452,6 +513,9 @@ fn model_detail_lines(
         format!("Cache hit rate {cache_hit}"),
         theme.primary_text(),
     ));
+    if roomy {
+        lines.push(Line::default());
+    }
     lines.push(Line::styled("Top Sessions", theme.title()));
     for (key, name, tokens) in &row.top_sessions {
         let tag = match key.client {
@@ -463,57 +527,56 @@ fn model_detail_lines(
         let label = name.as_deref().unwrap_or(&key.id.0);
         let total = format::token_count(*tokens);
         let sess_pct = format::percentage(*tokens, row.tokens.total_tokens);
-        let meter = (width / 5).clamp(4, 16);
         let number_width = total.len().max(6);
-        let avail = width.saturating_sub(4 + meter + number_width + 5 + 3);
-        let bar = meter_bar(*tokens, row.tokens.total_tokens, meter);
+        let avail = width.saturating_sub(2 + number_width + 5 + 2);
         lines.push(Line::from(vec![
-            Span::raw("["),
-            Span::styled(
-                tag,
-                match key.client {
-                    Client::Codex => theme.client_codex(),
-                    Client::Gjc => theme.client_gjc(),
-                    Client::OpenCode => theme.client_opencode(),
-                    Client::Claude => theme.client_claude(),
-                },
-            ),
-            Span::raw("] "),
+            Span::styled(tag, theme.muted_text()),
+            Span::raw(" "),
             Span::styled(padded_name(label, avail), theme.primary_text()),
-            Span::styled(format!(" {bar} "), color),
+            Span::raw(" "),
             Span::styled(format!("{total:>number_width$}"), theme.number()),
             Span::styled(format!(" {sess_pct:>5}"), theme.percentage()),
         ]));
     }
-    lines.push(Line::raw(""));
-
-    for (label, value) in [
-        ("INPUT", row.tokens.input_total),
-        ("Uncached", row.tokens.input_uncached),
-        ("Cache read", row.tokens.cache_read),
-        ("Cache write", row.tokens.cache_write),
-        ("OUTPUT", row.tokens.output_total),
-    ] {
-        lines.push(Line::styled(
-            format!("{label} {value}"),
-            theme.primary_text(),
-        ));
+    lines.extend(metadata);
+    lines.push(Line::default());
+    if format::display_width(&row.model) > width {
+        lines.push(Line::styled(row.model.clone(), theme.title()));
     }
+    if !app.breakdown {
+        push_components(&mut lines, row, theme, width);
+    }
+    lines.push(Line::default());
+    lines.push(Line::styled("Effort Breakdown", theme.title()));
+    let reason = |effort: &EffortStats| {
+        format::reasoning(
+            effort.tokens.reasoning_known,
+            effort.tokens.reasoning_has_unknown,
+        )
+    };
+    let mut token_width = 8;
+    let mut reason_width = 11;
+    for effort in &row.efforts {
+        token_width = token_width.max(format::token_count(effort.tokens.total_tokens).len() + 1);
+        reason_width = reason_width.max(reason(effort).len() + 1);
+    }
+    let stacked = width < 6 + token_width + 6 + reason_width;
+    let label_width =
+        width.saturating_sub(token_width + 6 + if stacked { 0 } else { reason_width });
     lines.push(Line::styled(
         format!(
-            "REASONING {}{}",
-            row.tokens.reasoning_known,
-            if row.tokens.reasoning_has_unknown {
-                "+ (some unknown)"
+            "{:<label_width$}{:>token_width$}{:>6}{}",
+            "Effort",
+            "Tokens",
+            "Share",
+            if stacked {
+                String::new()
             } else {
-                ""
+                format!("{:>reason_width$}", "Reasoning")
             }
         ),
-        theme.reasoning(),
+        theme.muted_text(),
     ));
-
-    lines.push(Line::raw(""));
-    lines.push(Line::styled("Effort Breakdown", theme.title()));
     for effort in &row.efforts {
         let label = effort
             .effort
@@ -521,25 +584,32 @@ fn model_detail_lines(
             .map(|e| e.label())
             .unwrap_or_else(|| "none".into());
         let eff_pct = format::percentage(effort.tokens.total_tokens, row.tokens.total_tokens);
-        let reason = format::reasoning(
-            effort.tokens.reasoning_known,
-            effort.tokens.reasoning_has_unknown,
-        );
-        lines.push(Line::from(vec![
-            Span::raw("  "),
+        let reason = reason(effort);
+        let mut line = Line::from(vec![
+            Span::styled(padded_name(&label, label_width), theme.primary_text()),
             Span::styled(
-                format!("{:<10}", format::truncate_ellipsis(&label, 10)),
-                theme.primary_text(),
-            ),
-            Span::styled(
-                format!("{:>8}", format::token_count(effort.tokens.total_tokens)),
+                format!(
+                    "{:>token_width$}",
+                    format::token_count(effort.tokens.total_tokens)
+                ),
                 theme.number(),
             ),
-            Span::styled(format!("{:>6}", eff_pct), theme.percentage()),
-            Span::raw("   reasoning "),
-            Span::styled(format!("{:>8}", reason), theme.reasoning()),
-        ]));
-        if breakdown {
+            Span::styled(format!("{eff_pct:>6}"), theme.percentage()),
+        ]);
+        if stacked {
+            lines.push(line);
+            lines.push(Line::styled(
+                format!("  Reasoning {reason}"),
+                theme.reasoning(),
+            ));
+        } else {
+            line.push_span(Span::styled(
+                format!("{reason:>reason_width$}"),
+                theme.reasoning(),
+            ));
+            lines.push(line);
+        }
+        if app.breakdown {
             lines.push(Line::styled(
                 format!(
                     "    in {} · cache-r {} · cache-w {} · out {}",
@@ -556,39 +626,48 @@ fn model_detail_lines(
     lines
 }
 
-fn format_client_tags(clients: &[Client]) -> String {
-    let tags = clients
-        .iter()
-        .map(|c| match c {
-            Client::Codex => "C",
-            Client::Gjc => "G",
-            Client::OpenCode => "O",
-            Client::Claude => "A",
-        })
-        .collect::<Vec<_>>()
-        .join("/");
-    format!("[{tags}]")
+fn push_components(
+    lines: &mut Vec<Line<'static>>,
+    row: &ModelAggregateRow,
+    theme: &Theme,
+    width: usize,
+) {
+    for (label, value) in [
+        ("Input", row.tokens.input_total),
+        ("Uncached", row.tokens.input_uncached),
+        ("Cache read", row.tokens.cache_read),
+        ("Cache write", row.tokens.cache_write),
+        ("Output", row.tokens.output_total),
+    ] {
+        lines.push(Line::from(vec![
+            Span::styled(format!("{label:<14}"), theme.muted_text()),
+            Span::styled(
+                format!("{value:>width$}", width = width.saturating_sub(14)),
+                theme.primary_text(),
+            ),
+        ]));
+    }
+    let reasoning = format!(
+        "{}{}",
+        row.tokens.reasoning_known,
+        if row.tokens.reasoning_has_unknown {
+            "+ (some unknown)"
+        } else {
+            ""
+        }
+    );
+    lines.push(Line::from(vec![
+        Span::styled(format!("{:<14}", "Reasoning"), theme.muted_text()),
+        Span::styled(
+            format!("{reasoning:>width$}", width = width.saturating_sub(14)),
+            theme.reasoning(),
+        ),
+    ]));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn list_hits_exclude_titles_headers_and_partial_items() {
-        let area = Rect::new(2, 9, 37, 7);
-        assert_eq!(row_at(area, 9), None);
-        assert_eq!(row_at(area, 10), None);
-        assert_eq!(row_at(area, 11), Some(0));
-        assert_eq!(row_at(area, 14), Some(3));
-        assert_eq!(row_at(area, 15), None);
-        let tall = Rect::new(2, 9, 37, 10);
-        assert_eq!(row_at(tall, 12), Some(0));
-        assert_eq!(row_at(tall, 13), Some(1));
-        assert_eq!(row_at(tall, 16), Some(2));
-        assert_eq!(row_at(tall, 17), None);
-        assert_eq!(row_at(tall, 18), None);
-    }
-
     #[test]
     fn share_strip_distributes_rounding_and_leaves_unmatched_usage_empty() {
         let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
@@ -599,14 +678,14 @@ mod tests {
         }
         let strip = share_strip(&app.model_rows, u64::MAX, 10, &theme);
         assert_eq!(strip.width(), 10);
-        assert_eq!(strip.spans[1], Span::styled("████", theme.series(1)));
+        assert_eq!(strip.spans[1], Span::styled("━━━━", theme.series(1)));
         assert_eq!(
             share_strip(&app.model_rows[..1], u64::MAX, 10, &theme).to_string(),
-            "███░░░░░░░"
+            "━━━───────"
         );
         assert_eq!(
             share_strip(&app.model_rows, 0, 4, &theme).to_string(),
-            "░░░░"
+            "────"
         );
     }
 
@@ -637,12 +716,17 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n");
 
+            assert!(!screen.contains('░') && !screen.contains('┌'), "{screen}");
+            if width >= 120 {
+                assert!(screen.contains("03/05–03/11"), "{screen}");
+            }
             for expected in [
                 "MODEL SHARE",
                 "Daily Trend",
                 "Tokens Share",
                 "Top Sessions",
-                "▶ day-unknown",
+                "› ",
+                "day-unknown",
             ] {
                 assert!(screen.contains(expected), "missing {expected}: {screen}");
             }
@@ -671,13 +755,155 @@ mod tests {
             .buffer
             .content
             .chunks(80)
-            .skip(7)
-            .flat_map(|row| row[..37].iter().map(|cell| cell.symbol()))
+            .flat_map(|row| row[..40].iter().map(|cell| cell.symbol()))
             .collect();
         assert!(
-            table.contains("Model ") && table.contains("▶ day-"),
+            table.contains("Model ") && table.contains("› day-"),
             "{table}"
         );
+    }
+
+    #[test]
+    fn model_heat_uses_one_scale_and_matches_the_inspector() {
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
+        app.switch_tab(crate::ui::app::ViewTab::Models);
+        let days = app.recent_days();
+        let (rows, peak) = model_activity(&app, &days);
+        assert_eq!(peak, 300);
+        for (model, values) in rows {
+            for (&day, value) in days.iter().zip(values) {
+                assert_eq!(value, app.model_tokens_on(model, day));
+            }
+        }
+        app.start_search();
+        for c in "old".chars() {
+            app.push_search_char(c);
+        }
+        let (rows, peak) = model_activity(&app, &app.recent_days());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(peak, 100);
+    }
+
+    #[test]
+    fn wider_components_keep_share_visible_at_unit_boundaries() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
+        app.switch_tab(crate::ui::app::ViewTab::Models);
+        app.breakdown = true;
+        let mut terminal = Terminal::new(TestBackend::new(96, 6)).unwrap();
+        for input in [999_999_999, u64::MAX] {
+            app.model_rows[0].tokens.input_total = input;
+            app.model_rows[0].tokens.output_total = 1;
+            app.model_rows[0].tokens.total_tokens = 1_000_000_000;
+            let result = terminal
+                .draw(|frame| {
+                    render_models_list(
+                        frame,
+                        frame.area(),
+                        &mut app,
+                        &Theme::default(),
+                        1_000_000_000,
+                    );
+                })
+                .unwrap();
+            let body = table::body(result.area);
+            let row = (body.x..body.right())
+                .map(|x| result.buffer[(x, body.y)].symbol())
+                .collect::<String>();
+            assert!(row.contains(&format::token_count(input)), "{row}");
+            assert!(row.ends_with("1.00B  100%"), "{row}");
+        }
+    }
+
+    #[test]
+    fn extreme_effort_totals_stay_separated_on_both_layouts() {
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
+        app.switch_tab(crate::ui::app::ViewTab::Models);
+        let row = &mut app.model_rows[0];
+        row.tokens.total_tokens = u64::MAX;
+        row.efforts[0].tokens.total_tokens = u64::MAX;
+        row.efforts[0].tokens.reasoning_known = 1 << 62;
+        for width in [36, 60] {
+            let lines = model_detail_lines(
+                &app,
+                &app.model_rows[0],
+                u64::MAX,
+                &Theme::default(),
+                width,
+                true,
+            );
+            let rows = lines
+                .iter()
+                .skip_while(|l| l.to_string() != "Effort Breakdown")
+                .collect::<Vec<_>>();
+            assert!(rows.iter().all(|line| line.width() <= width));
+            assert!(rows[2].to_string().contains("18446744073.71B  100%"));
+            let reason_row = if width == 36 { 3 } else { 2 };
+            assert!(rows[reason_row].to_string().contains(" 4611686018.43B"));
+        }
+    }
+
+    #[test]
+    fn model_columns_keep_their_right_edge_as_heat_and_components_change() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
+        app.switch_tab(crate::ui::app::ViewTab::Models);
+        app.select_model_at(1);
+        let total = app.filtered_total_tokens();
+        let theme = Theme::default();
+        for (width, breakdown) in [
+            (40, false),
+            (62, false),
+            (72, false),
+            (72, true),
+            (102, true),
+        ] {
+            app.breakdown = breakdown;
+            let mut terminal = Terminal::new(TestBackend::new(width, 6)).unwrap();
+            let result = terminal
+                .draw(|frame| {
+                    render_models_list(frame, frame.area(), &mut app, &theme, total);
+                })
+                .unwrap();
+            let body = table::body(result.area);
+            let text = |y| {
+                (body.x..body.right())
+                    .map(|x| result.buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            let labels = text(body.y - 1);
+            let selected = text(body.y + 1);
+            assert!(labels.ends_with("Tokens Share"), "{labels}");
+            assert!(selected.ends_with("300   27%"), "{selected}");
+            assert_eq!(labels.contains("Output"), breakdown);
+            if width == 72 && !breakdown {
+                let day = labels.find("11").unwrap() as u16;
+                assert_eq!(
+                    Some(result.buffer[(body.x + day, body.y + 1)].bg),
+                    theme.heat(300, 300).bg
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn calendar_follows_the_selected_model_and_preserves_day_positions() {
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
+        app.switch_tab(crate::ui::app::ViewTab::Models);
+        let theme = Theme::default();
+        for (model, active_day) in [(1, "11"), (2, "10")] {
+            app.select_model_at(model);
+            let row = app.selected_model_row().unwrap();
+            let calendar = model_calendar(&app, &row.model, &theme).unwrap();
+            assert_eq!(
+                calendar.to_string().trim_end(),
+                "03/05–03/11  05 06 07 08 09 10 11"
+            );
+            for span in calendar.spans.iter().skip(1).step_by(2) {
+                let level = u64::from(span.content == active_day);
+                assert_eq!(span.style, theme.heat(level, 1));
+            }
+        }
     }
 
     #[test]

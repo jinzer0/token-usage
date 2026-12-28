@@ -1,14 +1,16 @@
+use crate::domain::TokenStats;
 use crate::ui::{
     app::{App, PaneFocus},
     format,
     theme::Theme,
 };
+use chrono::NaiveDate;
 use ratatui::{
     Frame,
-    layout::{Position, Rect},
+    layout::{Margin, Position, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem},
+    widgets::{Block, List, ListItem},
 };
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
@@ -29,28 +31,30 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
             )
         })
         .collect::<Vec<_>>();
-    let title = scope_title(app);
-    let border_style = if focused {
-        theme.border_focused()
-    } else {
-        theme.border()
-    };
-    let highlight_style = if focused {
-        theme.selected_row_focused()
-    } else {
-        Style::default()
-    };
-
-    let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(border_style)
-                .title(title)
-                .title_bottom(Line::from(" Δ prev usage day ").style(theme.muted_text())),
-        )
-        .highlight_style(highlight_style);
-    frame.render_stateful_widget(list, area, &mut app.date_list_state);
+    let inner = area.inner(Margin::new(1, 1));
+    if inner.is_empty() {
+        return;
+    }
+    frame.render_widget(
+        Line::styled(
+            scope_title(app),
+            if focused {
+                theme.focused_title()
+            } else {
+                theme.title()
+            },
+        ),
+        Rect::new(inner.x, area.y, inner.width, 1),
+    );
+    frame.render_widget(
+        Line::styled("Δ prev usage day", theme.muted_text()),
+        Rect::new(inner.x, inner.bottom(), inner.width, 1),
+    );
+    let mut list = List::new(items);
+    if focused {
+        list = list.highlight_style(theme.selection(true));
+    }
+    frame.render_stateful_widget(list, inner, &mut app.date_list_state);
 }
 
 fn scope_title(app: &App) -> &'static str {
@@ -94,7 +98,6 @@ fn compact_item(
 ) -> Option<ListItem<'static>> {
     let pinned = app.pinned_session.is_some();
     let focused = app.focus == PaneFocus::Dates;
-    let focused_row_style = theme.selected_row_focused();
     let index = app.visible_dates[position];
     let date = app.snapshot.dates.get(index)?;
     let tokens = app.date_tokens(index)?;
@@ -103,10 +106,8 @@ fn compact_item(
         .map(|day| day.to_string())
         .unwrap_or_else(|| "Unknown date".into());
 
-    let row_style = if selected && focused {
-        focused_row_style
-    } else if selected {
-        theme.selected_row_unfocused()
+    let row_style = if selected {
+        theme.selection(focused)
     } else {
         theme.primary_text()
     };
@@ -123,7 +124,7 @@ fn compact_item(
         let one_space_len =
             2 + format::display_width(&total_str) + 1 + format::display_width(&delta_str);
         let effective_delta_style = if selected && focused {
-            focused_row_style
+            row_style
         } else {
             delta_style
         };
@@ -156,7 +157,7 @@ fn compact_item(
         lines.push(Line::styled(
             format!("  all {}", format::token_count(all_total)),
             if selected && focused {
-                focused_row_style
+                row_style
             } else {
                 theme.muted_text()
             },
@@ -165,8 +166,60 @@ fn compact_item(
     Some(ListItem::new(lines))
 }
 
+fn timeline_areas(area: Rect) -> (Rect, Option<Rect>) {
+    if area.width < 110 || area.height < 10 {
+        return (area, None);
+    }
+    let width = if area.width >= 124 { 40 } else { 28 };
+    (
+        Rect {
+            width: area.width - width - 2,
+            ..area
+        },
+        Some(Rect::new(
+            area.right() - width - 2,
+            area.y,
+            width,
+            area.height,
+        )),
+    )
+}
+
+fn calendar_end(app: &App) -> Option<NaiveDate> {
+    let newest = app
+        .visible_dates
+        .first()
+        .and_then(|&i| app.snapshot.dates[i].day)?;
+    Some(if app.period_filter == crate::ui::app::PeriodFilter::All {
+        newest
+    } else {
+        app.trend_today
+    })
+}
+
+fn calendar_date_at(app: &App, calendar: Rect, point: Position) -> Option<usize> {
+    let end = calendar_end(app)?;
+    let day = super::overview::calendar_day(calendar, end, point)?;
+    app.visible_dates
+        .binary_search_by(|&i| Some(day).cmp(&app.snapshot.dates[i].day))
+        .ok()
+}
+
+// Cache writes are included in new input. Reasoning is already part of output.
+fn breakdown(tokens: &TokenStats) -> Option<[u64; 3]> {
+    if tokens.input_total.checked_add(tokens.output_total)? != tokens.total_tokens {
+        return None;
+    }
+    Some([
+        tokens.cache_read,
+        tokens.input_total.checked_sub(tokens.cache_read)?,
+        tokens.output_total,
+    ])
+}
+
 // The data is newest first. Keep the selection near the middle until an end is reached.
 fn columns(app: &App, area: Rect) -> impl Iterator<Item = (usize, Rect)> {
+    let area = area.inner(Margin::new(2, 0));
     let count = app.visible_dates.len().min(7);
     let start = app
         .selected_date_position()
@@ -193,11 +246,17 @@ pub(crate) fn date_at(app: &App, area: Rect, col: u16, row: u16) -> Option<usize
         if area.height < 5 {
             return None;
         }
+        let (area, calendar) = timeline_areas(area);
+        if let Some(calendar) = calendar
+            && calendar.contains(point)
+        {
+            return calendar_date_at(app, calendar, point);
+        }
         return columns(app, area)
             .find(|(_, rect)| rect.contains(point))
             .map(|(pos, _)| pos);
     }
-    let inner = Block::bordered().inner(area);
+    let inner = area.inner(Margin::new(1, 1));
     if !inner.contains(point) {
         return None;
     }
@@ -221,59 +280,115 @@ fn render_timeline(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) 
     }
     let selected = app.selected_date_position();
     let focused = app.focus == PaneFocus::Dates;
+    let (area, calendar) = timeline_areas(area);
+    if let Some(calendar) = calendar
+        && let Some(end) = calendar_end(app)
+    {
+        super::overview::calendar(frame, calendar, app, end, theme);
+    }
     let days: Vec<_> = columns(app, area)
         .filter_map(|(pos, rect)| {
             let index = app.visible_dates[pos];
-            Some((pos, rect, app.date_tokens(index)?.total_tokens))
+            Some((pos, rect, app.date_tokens(index)?))
         })
         .collect();
-    let peak = days.iter().map(|&(_, _, n)| n).max().unwrap_or(0);
+    let peak = days
+        .iter()
+        .map(|(_, _, n)| n.total_tokens)
+        .max()
+        .unwrap_or(0);
     let total = days
         .iter()
-        .fold(0u64, |sum, &(_, _, n)| sum.saturating_add(n));
+        .fold(0u64, |sum, (_, _, n)| sum.saturating_add(n.total_tokens));
+    let area = area.inner(Margin::new(2, 0));
     let top = Rect::new(area.x, area.y, area.width, 1);
-    let heading = if focused {
-        theme.selected_row_focused()
-    } else {
-        theme.selected_row()
-    };
-    frame.render_widget(
-        Line::from(vec![
-            Span::styled(format!(" {} ", scope_title(app)), heading),
-            Span::styled("  Daily tokens", theme.muted_text()),
-        ]),
-        top,
-    );
-    frame.render_widget(
-        Line::styled(
-            format!(
-                "{} of {} shown  ·  {} tokens ",
-                days.len(),
-                app.visible_dates.len(),
-                format::token_count(total)
-            ),
-            theme.header(),
-        )
-        .right_aligned(),
-        top,
-    );
+    let mut heading = Line::from(Span::styled(
+        scope_title(app),
+        if focused {
+            theme.focused_title()
+        } else {
+            theme.title()
+        },
+    ));
+    let totals = Line::from(vec![
+        Span::styled(
+            format!("{} of {} shown  ·  ", days.len(), app.visible_dates.len()),
+            theme.muted_text(),
+        ),
+        Span::styled(
+            format!("{} tokens", format::token_count(total)),
+            theme.number(),
+        ),
+    ]);
+    let period = app.period_filter.label();
+    let period = if period == "All" { "All time" } else { &period };
+    let subtitle = format!("  Daily tokens · {period}");
+    if heading.width() + format::display_width(&subtitle) + 2 + totals.width()
+        <= usize::from(area.width)
+    {
+        heading.push_span(Span::styled(subtitle, theme.muted_text()));
+    }
+    frame.render_widget(heading, top);
+    frame.render_widget(totals.right_aligned(), top);
 
-    for (pos, rect, value) in days {
+    // Use a common baseline even when the remainder gives some dates an extra cell.
+    let column_width = usize::from(area.width) / days.len().max(1);
+    let bar_width = (column_width / 4).clamp(2, 3);
+    let inline_weekday = column_width >= 13;
+    let stacked_weekday = !inline_weekday && area.height >= 7;
+    let stacked = area.height >= 8
+        && peak > 0
+        && days
+            .iter()
+            .all(|(_, _, tokens)| breakdown(tokens).is_some());
+    if stacked {
+        let mut legend = Line::default();
+        for (i, title) in ["Cache read", "New input", "Output"]
+            .into_iter()
+            .enumerate()
+        {
+            legend.push_span(Span::styled(
+                format!(
+                    "  {} {title}  ",
+                    if theme.monochrome {
+                        ["█", "▓", "▒"][i]
+                    } else {
+                        "━"
+                    }
+                    .repeat(2)
+                ),
+                theme.series(i),
+            ));
+        }
+        frame.render_widget(
+            legend.centered(),
+            Rect::new(area.x, area.y + 1, area.width, 1),
+        );
+    }
+    for (pos, mut rect, tokens) in days {
+        let value = tokens.total_tokens;
+        if stacked {
+            rect.y += 1;
+            rect.height -= 1;
+        }
         let index = app.visible_dates[pos];
         let date = app.snapshot.dates[index].day;
         let active = selected == Some(pos);
         if active {
-            frame.render_widget(Block::default().style(theme.band()), rect);
+            frame.render_widget(
+                Block::default().style(theme.band()),
+                rect.inner(Margin::new(1, 0)),
+            );
         }
         let text = if active {
             theme.selected_row()
         } else {
             theme.header()
         };
-        let label = if active && focused {
-            theme.selected_row_focused()
+        let label = if active {
+            theme.selection(focused)
         } else {
-            text
+            theme.muted_text()
         };
         let row = |y| Rect::new(rect.x, y, rect.width, 1);
         let amount = format::token_count(value);
@@ -283,36 +398,71 @@ fn render_timeline(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) 
             amount
         };
         frame.render_widget(Line::styled(amount, text).centered(), row(rect.y));
-        let has_weekday = area.height >= 7;
-        let height = rect.height - 2 - u16::from(has_weekday);
-        let eighths =
-            (u128::from(value) * u128::from(height) * 8).div_ceil(u128::from(peak.max(1))) as u16;
-        let bar_width = (usize::from(rect.width) * 7 / 10).min(24);
+        let height = rect.height - 2 - u16::from(stacked_weekday);
+        let scale = |n: u64| {
+            (u128::from(n) * u128::from(height) * 8).div_ceil(u128::from(peak.max(1))) as u16
+        };
+        let eighths = scale(value);
+        let boundaries = [scale(tokens.cache_read), scale(tokens.input_total)];
+        let bar_style = if active {
+            theme.chart_bar()
+        } else {
+            theme.series(1)
+        };
         for h in 0..height {
             let units = eighths.saturating_sub(h * 8).min(8);
-            let block = ["░", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][usize::from(units)];
-            let style = if units == 0 {
-                theme.border()
-            } else if active {
-                theme.chart_bar()
+            if units == 0 {
+                break;
+            }
+            let block = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][usize::from(units)];
+            let (block, style) = if stacked {
+                let bottom = h * 8;
+                let index = boundaries.partition_point(|&end| end <= bottom);
+                let upper = boundaries.partition_point(|&end| end < bottom + units);
+                if theme.monochrome {
+                    (
+                        if units == 8 {
+                            ["█", "▓", "▒"][index]
+                        } else {
+                            block
+                        },
+                        theme.series(index),
+                    )
+                } else if upper != index && units == 8 {
+                    let lower = boundaries[index] - bottom;
+                    (
+                        [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇"][lower as usize],
+                        theme
+                            .series(index)
+                            .bg(theme.series(upper).fg.unwrap_or_default()),
+                    )
+                } else {
+                    (
+                        block,
+                        theme.series(boundaries.partition_point(|&end| end <= bottom + units / 2)),
+                    )
+                }
             } else {
-                theme.header()
+                (block, bar_style)
             };
             frame.render_widget(
-                Line::styled(block.repeat(bar_width), style).centered(),
+                Line::from(Span::styled(block.repeat(bar_width), style)).centered(),
                 row(rect.y + height - h),
             );
         }
-        if has_weekday && let Some(day) = date {
+        if stacked_weekday && let Some(day) = date {
             frame.render_widget(
                 Line::styled(day.format("%a").to_string(), text).centered(),
                 row(rect.bottom() - 2),
             );
         }
         let short = date
-            .map(|d| d.format("%m/%d").to_string())
+            .map(|d| {
+                d.format(if inline_weekday { "%m/%d %a" } else { "%m/%d" })
+                    .to_string()
+            })
             .unwrap_or_else(|| "Unknown".into());
-        let marker = if active { "▸ " } else { "  " };
+        let marker = if active { "› " } else { "  " };
         frame.render_widget(
             Line::styled(format!("{marker}{short}  "), label).centered(),
             row(rect.bottom() - 1),
@@ -346,11 +496,11 @@ fn render_summary(
         .unwrap_or_default();
     let amount = format::token_count(value);
     let mut summary = vec![
-        Span::styled(format!(" {day}  "), theme.selected_row()),
+        Span::styled(format!("{day}  "), theme.selected_row()),
         Span::styled(&amount, theme.number()),
     ];
     let change = delta(app, pos, value, theme);
-    let used = 3
+    let used = 2
         + day.len()
         + amount.len()
         + all.len()
@@ -373,9 +523,8 @@ fn render_summary(
     }
     summary.push(Span::styled(all, theme.header()));
     let summary = Line::from(summary);
-    frame.render_widget(Block::default().style(theme.band()), bottom);
     let count = app.filtered_sessions.len();
-    let sessions = format!("{count} session{} ", if count == 1 { "" } else { "s" });
+    let sessions = format!("{count} session{}", if count == 1 { "" } else { "s" });
     if summary.width() + 2 + sessions.len() <= usize::from(bottom.width) {
         frame.render_widget(
             Line::styled(sessions, theme.header()).right_aligned(),
@@ -389,7 +538,7 @@ fn render_summary(
 mod tests {
     use super::*;
     use crate::ui::app::ViewTab;
-    use ratatui::{Terminal, backend::TestBackend, style::Color};
+    use ratatui::{Terminal, backend::TestBackend};
 
     fn screen(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -412,7 +561,7 @@ mod tests {
         let text = screen(&mut app, 80, 5);
         for part in [
             "Dates · Pinned",
-            "▸ 03/11",
+            "› 03/11",
             "+200 vs prev usage day",
             "all 300",
             "1 session",
@@ -426,6 +575,17 @@ mod tests {
         let text = screen(&mut app, 80, 9);
         assert!(text.contains("Unknown date"));
         assert!(!text.contains("vs prev"));
+    }
+
+    #[test]
+    fn wide_dates_pair_weekdays_with_labels_and_keep_the_selection_in_scope() {
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true, true, false]));
+        app.switch_tab(ViewTab::Dates);
+        let text = screen(&mut app, 112, 7);
+        assert!(text.contains("Daily tokens · All time"));
+        assert!(text.contains("2 of 2 shown  ·  400 tokens"));
+        assert!(text.contains("03/10 Tue") && text.contains("› 03/11 Wed"));
+        assert!(text.contains("300 tokens +200 vs prev usage day"));
     }
 
     #[test]
@@ -454,8 +614,10 @@ mod tests {
                 .format("%m/%d")
                 .to_string();
             assert!(text.find(&first).unwrap() < text.find(&last).unwrap());
-            assert_eq!(date_at(&app, area, 4, 4), Some(left));
-            assert_eq!(date_at(&app, area, 83, 6), Some(right));
+            assert_eq!(date_at(&app, area, 6, 4), Some(left));
+            assert_eq!(date_at(&app, area, 81, 6), Some(right));
+            assert_eq!(date_at(&app, area, 4, 4), None);
+            assert_eq!(date_at(&app, area, 83, 6), None);
             assert_eq!(date_at(&app, area, 44, 5), Some(left - 3));
             assert_eq!(date_at(&app, area, 44, 3), None);
             assert_eq!(date_at(&app, area, 44, 7), None);
@@ -474,6 +636,7 @@ mod tests {
             app.switch_tab(ViewTab::Dates);
             let text = screen(&mut app, 80, 9);
             assert_eq!(text.contains('█'), total > 0);
+            assert!(!text.contains("████") && !text.contains('░'));
             assert!(text.contains(&format::token_count(total)));
         }
     }
@@ -510,12 +673,11 @@ mod tests {
         assert!(text.contains("+200"));
         assert!(text.contains("Δ prev usage day"));
 
-        // Focused selected row uses Black on Cyan background
+        let theme = Theme::default();
         let selected_cell = &buf[(1, 1)];
-        assert_eq!(selected_cell.fg, Color::Black);
-        assert_eq!(selected_cell.bg, Color::Cyan);
+        assert_eq!(Some(selected_cell.fg), theme.selected_row_focused().fg);
+        assert_eq!(Some(selected_cell.bg), theme.selected_row_focused().bg);
 
-        // Positive delta on unfocused row uses Yellow
         app.focus = PaneFocus::Sessions;
         terminal
             .draw(|frame| render(frame, frame.area(), &mut app, &Theme::default()))
@@ -525,8 +687,71 @@ mod tests {
             .collect();
         let plus_x = row2.find("+200").expect("delta on same line");
         assert_eq!(
-            terminal.backend().buffer()[(plus_x as u16, 2)].fg,
-            Color::Yellow
+            Some(terminal.backend().buffer()[(plus_x as u16, 2)].fg),
+            theme.delta_positive().fg
         );
+    }
+
+    #[test]
+    fn roomy_dates_keep_calendar_clicks_distinct_from_bars() {
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
+        app.switch_tab(ViewTab::Dates);
+        for width in [110, 124] {
+            let area = Rect::new(3, 2, width, 10);
+            let text = screen(&mut app, width, 10);
+            for label in ["Cache read", "New input", "Output", "Activity", "› 03/11"] {
+                assert!(text.contains(label), "missing {label} in {text}");
+            }
+            let (bars, calendar) = timeline_areas(area);
+            let calendar = calendar.unwrap();
+            let x = calendar.right() - (calendar.width - 4) / 12;
+            assert_eq!(date_at(&app, area, x, calendar.y + 4), Some(0));
+            assert_eq!(date_at(&app, area, x, calendar.y + 3), Some(1));
+            assert_eq!(date_at(&app, area, x, calendar.y + 2), None);
+            assert_eq!(date_at(&app, area, bars.x + 3, bars.y + 4), Some(2));
+            assert_eq!(date_at(&app, area, bars.right() - 3, bars.y + 4), Some(0));
+        }
+    }
+
+    #[test]
+    fn breakdown_includes_writes_once_and_rejects_inconsistent_totals() {
+        let mut tokens = TokenStats {
+            cache_read: 60,
+            cache_write: 10,
+            input_uncached: 20,
+            input_total: 90,
+            output_total: 10,
+            total_tokens: 100,
+            ..Default::default()
+        };
+        assert_eq!(breakdown(&tokens), Some([60, 30, 10]));
+        tokens.cache_read = 91;
+        assert_eq!(breakdown(&tokens), None);
+        tokens.input_total = u64::MAX;
+        assert_eq!(breakdown(&tokens), None);
+    }
+
+    #[test]
+    fn stacked_bars_color_only_the_bar_cells() {
+        let mut terminal = Terminal::new(TestBackend::new(120, 11)).unwrap();
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true, true, false]));
+        app.switch_tab(ViewTab::Dates);
+        let mut theme = Theme::detect();
+        theme.monochrome = false;
+        terminal
+            .draw(|f| render(f, f.area(), &mut app, &theme))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut mixed = false;
+        for y in 3..8 {
+            for x in 2..88 {
+                let cell = &buf[(x, y)];
+                if Some(cell.bg) == theme.series(1).fg || Some(cell.bg) == theme.series(2).fg {
+                    mixed = true;
+                    assert_ne!(cell.symbol(), " ", "background spill at {x},{y}");
+                }
+            }
+        }
+        assert!(mixed);
     }
 }

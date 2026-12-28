@@ -1,9 +1,9 @@
 use super::scrollable_detail;
 use crate::{
-    aggregate::{ModelStats, SessionStats},
-    domain::{Client, ReasoningEffort, TokenStats},
+    aggregate::{EffortStats, ModelStats, SessionStats},
+    domain::{ReasoningEffort, TokenStats},
     ui::{
-        app::{App, DetailScope, PaneFocus},
+        app::{App, DetailScope, PaneFocus, PeriodFilter, ViewTab},
         format,
         layout::LayoutMode,
         theme::Theme,
@@ -19,31 +19,12 @@ use ratatui::{
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme, mode: LayoutMode) {
     let focused = app.focus == PaneFocus::Details;
-    let border_style = if focused {
-        theme.border_focused()
-    } else {
-        theme.border()
-    };
-    let viewport_height = area.height.saturating_sub(2) as usize;
-
-    let mut title = String::from(" Inspect ");
-    if mode == LayoutMode::Narrow
-        && let Some(pos) = app.selected_filtered_position()
-    {
-        title.push_str(&format!("[{}/{}] ", pos + 1, app.filtered_sessions.len()));
-    }
-    let mut block = Block::bordered()
-        .style(theme.surface())
-        .border_style(border_style)
-        .padding(Padding::horizontal(1))
-        .title(Line::styled(
-            title,
-            if focused {
-                theme.selected_row()
-            } else {
-                theme.title()
-            },
-        ));
+    let inset = if area.width >= 44 { 2 } else { 1 };
+    let top = u16::from(area.height >= 12);
+    let viewport_height = usize::from(area.height.saturating_sub(top + 1));
+    let block = Block::default()
+        .style(theme.band())
+        .padding(Padding::new(inset, inset, top, 1));
     let inner_width = block.inner(area).width;
 
     if app.snapshot.sessions.is_empty() {
@@ -78,87 +59,100 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme, m
         return;
     };
     let session = &app.snapshot.sessions[session_idx];
-    if app.tab == crate::ui::app::ViewTab::Sessions
-        && area.width >= 44
-        && let Some(trend) = super::charts::daily_title(app, theme, |day| {
+    let periods = if app.detail_scope == DetailScope::All {
+        app.session_period_totals(session_idx)
+    } else {
+        None
+    };
+    let scoped_all =
+        if app.detail_scope == DetailScope::All && app.period_filter != PeriodFilter::All {
+            app.filtered_session_detail(session_idx)
+        } else {
+            None
+        };
+    let trend = if app.tab == ViewTab::Sessions {
+        super::charts::daily_title(app, theme, |day| {
             session
                 .daily
                 .iter()
                 .find(|b| b.day == Some(day))
                 .map_or(0, |b| b.tokens.total_tokens)
         })
-    {
-        block = block.title(trend);
-    }
-    let periods = if app.detail_scope == DetailScope::All {
-        app.session_period_totals(session_idx)
     } else {
         None
     };
-    let scoped_all = if app.detail_scope == DetailScope::All
-        && app.period_filter != crate::ui::app::PeriodFilter::All
-    {
-        app.filtered_session_detail(session_idx)
+    // Search narrows the roster, while usage remains relative to the overview.
+    // On Dates the pinned trend can differ from the whole day's usage.
+    let usage = if app.tab == ViewTab::Dates {
+        app.selected_date_position()
+            .and_then(|i| app.client_date_tokens(app.visible_dates[i]))
+            .map_or(0, |tokens| tokens.total_tokens)
     } else {
-        None
+        app.filtered_total_tokens()
+    };
+    let inspector = Inspector {
+        theme,
+        breakdown: app.breakdown,
+        trend,
+        usage,
+        width: usize::from(inner_width),
     };
     let lines = match &scoped_all {
         Some((tokens, models, record_count)) => detail_lines_with_data(
             session,
-            app.period_filter.label().to_string(),
+            Some(app.period_filter.label().into_owned()),
             tokens,
             models.as_slice(),
             *record_count,
             periods,
-            theme,
-            app.breakdown,
-            mode,
-            inner_width as usize,
+            inspector,
         ),
-        None => detail_lines(
-            session,
-            app.detail_scope,
-            periods,
-            theme,
-            app.breakdown,
-            mode,
-            inner_width as usize,
-        ),
+        None => detail_lines(session, app.detail_scope, periods, inspector),
     };
     let paragraph = scrollable_detail(app, lines, inner_width, viewport_height);
-    let total_lines = app.detail_total_lines;
-
-    if viewport_height > 0 && total_lines > viewport_height {
-        let start = (app.detail_scroll + 1).min(total_lines);
-        let end = app
-            .detail_scroll
-            .saturating_add(viewport_height)
-            .min(total_lines);
-        let arrow = match (app.detail_scroll > 0, end < total_lines) {
-            (true, true) => " ↕",
-            (false, true) => " ↓",
-            (true, false) => " ↑",
-            (false, false) => "",
-        };
-        let indicator = format!(" L{start}-{end}/{total_lines}{arrow} ");
-        block = block.title_bottom(
-            Line::from(indicator)
-                .right_aligned()
-                .style(theme.muted_text()),
-        );
-    }
-
     frame.render_widget(paragraph.block(block), area);
+    let status = Rect::new(
+        area.x + inset,
+        area.bottom().saturating_sub(1),
+        inner_width,
+        1,
+    );
+    let title = if mode == LayoutMode::Narrow
+        && let Some(pos) = app.selected_filtered_position()
+    {
+        format!("Inspect [{}/{}]", pos + 1, app.filtered_sessions.len())
+    } else if focused {
+        "› Inspect".into()
+    } else {
+        String::new()
+    };
+    frame.render_widget(
+        Line::styled(
+            title,
+            if focused {
+                theme.focused_title()
+            } else {
+                theme.muted_text()
+            },
+        ),
+        status,
+    );
+    super::render_scroll_indicator(frame, status, app, theme);
+}
+
+struct Inspector<'a> {
+    theme: &'a Theme,
+    breakdown: bool,
+    trend: Option<Line<'static>>,
+    usage: u64,
+    width: usize,
 }
 
 fn detail_lines(
     session: &SessionStats,
     scope: DetailScope,
     periods: Option<crate::ui::app::SessionPeriodTotals>,
-    theme: &Theme,
-    breakdown: bool,
-    mode: LayoutMode,
-    width: usize,
+    inspector: Inspector<'_>,
 ) -> Vec<Line<'static>> {
     let (tokens, models, record_count) = match scope {
         DetailScope::All => (
@@ -173,7 +167,7 @@ fn detail_lines(
             };
             let Some(bucket) = session.daily.iter().find(|bucket| bucket.day == day) else {
                 return vec![
-                    Line::styled(scope.label(), theme.title()),
+                    Line::styled(scope.label(), inspector.theme.title()),
                     Line::raw("No usage records in this date range."),
                 ];
             };
@@ -187,114 +181,168 @@ fn detail_lines(
 
     detail_lines_with_data(
         session,
-        scope.label(),
+        (scope != DetailScope::All).then(|| scope.label()),
         tokens,
         models,
         record_count,
         periods,
-        theme,
-        breakdown,
-        mode,
-        width,
+        inspector,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn detail_lines_with_data(
     session: &SessionStats,
-    scope_label: String,
+    scope_label: Option<String>,
     tokens: &TokenStats,
     models: &[ModelStats],
     record_count: u64,
     periods: Option<crate::ui::app::SessionPeriodTotals>,
-    theme: &Theme,
-    breakdown: bool,
-    mode: LayoutMode,
-    width: usize,
+    inspector: Inspector<'_>,
 ) -> Vec<Line<'static>> {
+    let Inspector {
+        theme,
+        breakdown,
+        trend,
+        usage,
+        width,
+    } = inspector;
     let mut lines = Vec::new();
-    let total = format::token_count(tokens.total_tokens);
-    let name = format::truncate_ellipsis(
-        session.name.as_deref().unwrap_or(&session.key.id.0),
-        width.saturating_sub(total.len() + 1),
-    );
+    let total = format!("Total {}", tokens.total_tokens);
+    let full_name = session.name.as_deref().unwrap_or(&session.key.id.0);
+    let name = format::truncate_ellipsis(full_name, width.saturating_sub(total.len() + 2));
+    let name_width = format::display_width(&name);
     lines.push(Line::from(vec![
-        Span::styled(name.clone(), theme.title()),
+        Span::styled(name, theme.title()),
         Span::styled(
-            format::pad_left(&total, width.saturating_sub(format::display_width(&name))),
+            format::pad_left(&total, width.saturating_sub(name_width)),
             theme.selected_row(),
         ),
     ]));
-
-    let client_style = match session.key.client {
-        Client::Codex => theme.client_codex(),
-        Client::Gjc => theme.client_gjc(),
-        Client::OpenCode => theme.client_opencode(),
-        Client::Claude => theme.client_claude(),
-    };
     let suffix = if record_count == 1 { "" } else { "s" };
-    lines.push(Line::from(vec![
-        Span::styled(session.key.client.to_string().to_uppercase(), client_style),
-        Span::styled(
-            format!(" · {scope_label} · {record_count} record{suffix}"),
-            theme.muted_text(),
-        ),
-    ]));
-    let mut total_line = Line::styled(format!("Total {}", tokens.total_tokens), theme.number());
-    if tokens.cache_read <= tokens.input_total
-        && let Some(hit) = format::cache_hit_rate(tokens.cache_read, tokens.input_total)
-    {
-        let label = format!("Cache hit {hit}");
-        total_line.push_span(Span::styled(
-            format::pad_left(
-                &label,
-                width
-                    .saturating_sub(total_line.width())
-                    .max(label.len() + 1),
+    let mut summary = Line::styled(
+        session.key.client.to_string().to_uppercase(),
+        theme.muted_text(),
+    );
+    if usage != 0 {
+        summary.push_span(Span::styled(" · ", theme.muted_text()));
+        summary.push_span(Span::styled(
+            format!(
+                "{} of usage",
+                format::percentage(tokens.total_tokens, usage)
             ),
+            theme.header(),
+        ));
+    }
+    let records = format!("{record_count} record{suffix}");
+    let separate_records = summary.width() + records.len() + 2 > width;
+    if !separate_records {
+        summary.push_span(Span::styled(
+            format::pad_left(&records, width - summary.width()),
             theme.muted_text(),
         ));
     }
-    lines.push(total_line);
-
-    if let [model] = models {
-        let effort = match model.efforts.as_slice() {
-            [effort] => format!("  Effort {}", effort_label(&effort.effort)),
-            _ => String::new(),
-        };
-        let name = format::truncate_ellipsis(
-            &model.model,
-            width.saturating_sub(6 + format::display_width(&effort)),
-        );
-        lines.push(Line::from(vec![
-            Span::styled("Model ", theme.muted_text()),
-            Span::styled(name, theme.model_name()),
-            Span::styled(effort, theme.primary_text()),
-        ]));
+    lines.push(summary);
+    if let Some(scope) = scope_label {
+        lines.push(Line::styled(scope, theme.muted_text()));
     }
-    if let Some(workspace) = &session.workspace {
+    if separate_records {
+        lines.push(Line::styled(records, theme.muted_text()));
+    }
+    lines.push(Line::default());
+    if breakdown {
+        push_exact_components(&mut lines, tokens, theme);
+        lines.push(Line::default());
+    }
+    if let [model] = models {
+        let name = format::truncate_ellipsis(&model.model, width.saturating_sub(7));
         lines.push(Line::from(vec![
-            Span::styled("Workspace ", theme.muted_text()),
+            Span::styled("Model", theme.muted_text()),
             Span::styled(
-                format::truncate_ellipsis(
-                    &format::shorten_home(workspace),
-                    width.saturating_sub(10),
-                ),
+                format::pad_left(&name, width.saturating_sub(5)),
+                theme.primary_text(),
+            ),
+        ]));
+        if let [effort] = model.efforts.as_slice() {
+            lines.push(effort_summary(effort, width, theme));
+        }
+    }
+    if let Some(trend) = trend {
+        let padding = width.saturating_sub(5 + trend.width());
+        let mut daily = Line::styled("Daily", theme.muted_text());
+        daily.push_span(" ".repeat(padding));
+        daily.spans.extend(trend.spans);
+        lines.push(daily);
+    }
+    if models.len() > 1 {
+        let count = models.len().to_string();
+        lines.push(Line::from(vec![
+            Span::styled("Models", theme.muted_text()),
+            Span::styled(
+                format::pad_left(&count, width.saturating_sub(6)),
                 theme.primary_text(),
             ),
         ]));
     }
-    if let Some(last) = session.last_used_at {
+    push_mix(&mut lines, tokens, width, theme);
+    if tokens.cache_read <= tokens.input_total
+        && let Some(hit) = format::cache_hit_rate(tokens.cache_read, tokens.input_total)
+    {
+        lines.push(Line::from(vec![
+            Span::styled("Cache hit", theme.muted_text()),
+            Span::styled(
+                format::pad_left(&hit, width.saturating_sub(9)),
+                theme.header(),
+            ),
+        ]));
+    }
+    if models.len() > 1 || breakdown {
+        lines.push(Line::default());
+        for (idx, model) in models.iter().enumerate() {
+            if idx > 0 && breakdown {
+                lines.push(Line::raw(""));
+            }
+            push_model(
+                &mut lines,
+                model,
+                tokens.total_tokens,
+                theme,
+                breakdown,
+                width,
+            );
+        }
+    } else if let [model] = models
+        && model.efforts.len() > 1
+    {
+        for effort in &model.efforts {
+            push_effort(
+                &mut lines,
+                &effort.effort,
+                &effort.tokens,
+                model.tokens.total_tokens,
+                theme,
+                false,
+                width,
+            );
+        }
+    }
+    if models.is_empty() {
         lines.push(Line::styled(
-            format!(
-                "Last used {}",
-                last.with_timezone(&Local).format("%Y-%m-%d %H:%M")
+            "No model usage records in this session.",
+            theme.muted_text(),
+        ));
+    }
+    if session.started_at.is_some() || session.name.is_some() || session.last_used_at.is_some() {
+        lines.push(Line::styled("─".repeat(width), theme.border()));
+    }
+    if let Some(workspace) = &session.workspace {
+        lines.push(Line::styled(
+            format::truncate_ellipsis(
+                &format!("Workspace {}", format::shorten_home(workspace)),
+                width,
             ),
             theme.muted_text(),
         ));
     }
-    push_mix(&mut lines, tokens, width, theme);
-
     if let Some(p) = periods {
         let mut period_text = format!(
             "today {} · 7d {} · 30d {}",
@@ -314,34 +362,14 @@ fn detail_lines_with_data(
         ]));
     }
 
-    if breakdown {
-        push_exact_components(&mut lines, tokens, theme);
-    }
-
-    lines.push(Line::styled("─".repeat(width), theme.border()));
-
-    for (idx, model) in models.iter().enumerate() {
-        if idx > 0 {
-            lines.push(Line::raw(""));
-        }
-        push_model(
-            lines.as_mut(),
-            model,
-            tokens.total_tokens,
-            theme,
-            breakdown,
-            mode,
-            width,
-        );
-    }
-    if models.is_empty() {
+    if let Some(last) = session.last_used_at {
         lines.push(Line::styled(
-            "No model usage records in this session.",
+            format!(
+                "Last used {}",
+                last.with_timezone(&Local).format("%Y-%m-%d %H:%M")
+            ),
             theme.muted_text(),
         ));
-    }
-    if session.started_at.is_some() || session.name.is_some() {
-        lines.push(Line::styled("─".repeat(width), theme.border()));
     }
     if let Some(started) = session.started_at {
         lines.push(Line::styled(
@@ -352,7 +380,15 @@ fn detail_lines_with_data(
             theme.muted_text(),
         ));
     }
-    if session.name.is_some() {
+    if name_width < format::display_width(full_name) && session.name.is_some() {
+        lines.push(Line::styled(full_name.to_owned(), theme.primary_text()));
+    }
+    if let Some(workspace) = &session.workspace
+        && format::display_width(&format::shorten_home(workspace)) + 10 > width
+    {
+        lines.push(Line::styled(workspace.clone(), theme.muted_text()));
+    }
+    if session.name.is_some() || name_width < format::display_width(full_name) {
         lines.push(Line::styled(
             format!("ID {}", session.key.id.0),
             theme.muted_text(),
@@ -384,20 +420,36 @@ fn push_mix(lines: &mut Vec<Line<'static>>, tokens: &TokenStats, width: usize, t
         theme,
     ));
     for (index, (label, count)) in parts.into_iter().enumerate() {
-        let value = format!(
-            "{} {:>6}",
-            format::token_count(count),
-            format::percentage(count, total)
-        );
+        let value = format::token_count(count);
+        let pct = format!("{:>7}", format::percentage(count, total));
         lines.push(Line::from(vec![
-            Span::styled("■ ", theme.series(index)),
-            Span::styled(label, theme.primary_text()),
             Span::styled(
-                format::pad_left(&value, width.saturating_sub(label.len() + 2)),
-                theme.number(),
+                if theme.monochrome {
+                    format!("{} ", theme.series_mark(index))
+                } else {
+                    "▪ ".to_owned()
+                },
+                theme.series(index),
             ),
+            Span::styled(label, theme.muted_text()),
+            Span::styled(
+                format::pad_left(&value, width.saturating_sub(label.len() + 2 + pct.len())),
+                theme.primary_text(),
+            ),
+            Span::styled(pct, theme.muted_text()),
         ]));
     }
+}
+
+fn effort_summary(effort: &EffortStats, width: usize, theme: &Theme) -> Line<'static> {
+    let label = format!("Effort {}", effort_label(&effort.effort));
+    let reason = format!("reasoning {}", reasoning(&effort.tokens));
+    let label = format::truncate_ellipsis(&label, width.saturating_sub(reason.len() + 2));
+    let remaining = width.saturating_sub(format::display_width(&label));
+    Line::from(vec![
+        Span::styled(label, theme.muted_text()),
+        Span::styled(format::pad_left(&reason, remaining), theme.muted_text()),
+    ])
 }
 
 fn push_model(
@@ -406,27 +458,37 @@ fn push_model(
     session_total: u64,
     theme: &Theme,
     breakdown: bool,
-    mode: LayoutMode,
     width: usize,
 ) {
-    let pct = format::percentage(model.tokens.total_tokens, session_total);
+    let pct = format!(
+        "{:>7}",
+        format::percentage(model.tokens.total_tokens, session_total)
+    );
     let total = format::token_count(model.tokens.total_tokens);
-    let left_width = width.saturating_sub(total.len() + pct.len() + 3).max(1);
+    let left_width = width.saturating_sub(total.len() + pct.len() + 2).max(1);
     let name = format::truncate_ellipsis(&model.model, left_width);
+    let remaining = width.saturating_sub(format::display_width(&name) + pct.len());
     lines.push(Line::from(vec![
-        Span::styled(name.clone(), theme.model_name()),
-        Span::raw(" ".repeat(
-            width.saturating_sub(format::display_width(&name) + total.len() + pct.len() + 1),
-        )),
-        Span::styled(total, theme.number()),
-        Span::raw(" "),
-        Span::styled(pct, theme.percentage()),
+        Span::styled(name, theme.model_name()),
+        Span::styled(format::pad_left(&total, remaining), theme.primary_text()),
+        Span::styled(pct, theme.muted_text()),
     ]));
-
-    let bar = format::usage_bar(model.tokens.total_tokens, session_total, width);
-    lines.push(Line::from(vec![Span::styled(bar, theme.bar_full())]));
-
-    if breakdown && mode == LayoutMode::Wide && width >= 72 {
+    if !breakdown && let [effort] = model.efforts.as_slice() {
+        lines.push(effort_summary(effort, width, theme));
+        return;
+    }
+    if breakdown && format::display_width(&model.model) > left_width {
+        lines.push(Line::styled(model.model.clone(), theme.muted_text()));
+    }
+    let fits_columns = |effort: &EffortStats| {
+        let t = &effort.tokens;
+        format::token_count(t.total_tokens).len() < 8
+            && [t.input_total, t.cache_read, t.cache_write, t.output_total]
+                .into_iter()
+                .all(|value| format::token_count(value).len() < 9)
+            && reasoning(t).len() < 11
+    };
+    if breakdown && width >= 72 && model.efforts.iter().all(fits_columns) {
         lines.push(Line::styled(
             "  EFFORT        TOTAL    INPUT  CACHE-R  CACHE-W   OUTPUT  REASONING",
             theme.muted_text(),
@@ -544,17 +606,17 @@ fn push_effort(
     let label = effort_label(effort);
     let total = format::token_count(tokens.total_tokens);
     let pct = format::percentage(tokens.total_tokens, model_total);
-    let reason = reasoning(tokens);
+    let reason = format!("  reasoning {}", reasoning(tokens));
+    let values = format!("{total:>6} {pct:>5}");
+    let left = width.saturating_sub(reason.len() + values.len() + 2).max(6);
+    let label = format::truncate_ellipsis(&label, left.saturating_sub(1));
+    let gap = left.saturating_sub(format::display_width(&label));
     lines.push(Line::from(vec![
         Span::raw("  "),
-        Span::styled(
-            format!("{:<10}", format::truncate_ellipsis(&label, 10)),
-            theme.primary_text(),
-        ),
-        Span::styled(format!("{:>8}", total), theme.number()),
-        Span::styled(format!("{:>6}", pct), theme.percentage()),
-        Span::raw("   reasoning "),
-        Span::styled(format!("{:>8}", reason), theme.reasoning()),
+        Span::styled(label, theme.muted_text()),
+        Span::raw(" ".repeat(gap)),
+        Span::styled(values, theme.primary_text()),
+        Span::styled(reason, theme.muted_text()),
     ]));
     if breakdown {
         let meta = format!(
@@ -585,7 +647,35 @@ fn reasoning(tokens: &TokenStats) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aggregate::EffortStats;
+
+    #[test]
+    fn wide_panes_fall_back_to_labeled_values_when_numbers_outgrow_columns() {
+        let tokens = TokenStats {
+            total_tokens: u64::MAX,
+            input_total: 1 << 63,
+            output_total: u64::MAX >> 1,
+            reasoning_known: 1 << 62,
+            ..Default::default()
+        };
+        let model = ModelStats {
+            model: "large".into(),
+            tokens: tokens.clone(),
+            record_count: 1,
+            efforts: vec![EffortStats {
+                effort: None,
+                tokens,
+                record_count: 1,
+            }],
+        };
+        let mut lines = Vec::new();
+        push_model(&mut lines, &model, u64::MAX, &Theme::default(), true, 76);
+        assert!(
+            lines[1]
+                .to_string()
+                .contains("100%  reasoning 4611686018.43B")
+        );
+        assert!(lines[2].to_string().contains("in 9223372036.85B"));
+    }
 
     #[test]
     fn mix_uses_distinct_buckets_and_exact_bar_width() {
@@ -662,7 +752,7 @@ mod tests {
     fn detail_contains_model_and_effort_without_plain_formatter() {
         let session = SessionStats {
             key: crate::domain::SessionKey {
-                client: Client::Gjc,
+                client: crate::domain::Client::Gjc,
                 id: crate::domain::SessionId("s".into()),
             },
             parent: None,
@@ -698,10 +788,13 @@ mod tests {
             &session,
             DetailScope::All,
             None,
-            &Theme::default(),
-            false,
-            LayoutMode::Wide,
-            80,
+            Inspector {
+                theme: &Theme::default(),
+                breakdown: false,
+                trend: None,
+                width: 80,
+                usage: 400,
+            },
         );
         let text = lines
             .iter()
@@ -712,6 +805,7 @@ mod tests {
         assert!(text.contains("xhigh"));
         assert!(text.contains("reasoning"));
         assert!(text.contains("1 record"));
+        assert!(text.contains("GJC · 25% of usage"));
         assert!(text.contains("ID s"));
     }
 
@@ -720,27 +814,34 @@ mod tests {
         let snapshot = crate::ui::app::daily_test_snapshot([true; 3]);
         let session = &snapshot.sessions[0];
         let day = session.daily[0].day.unwrap();
-        let text = |scope, breakdown, mode, width| {
+        let text = |scope, breakdown, width| {
             detail_lines(
                 session,
                 scope,
                 None,
-                &Theme::default(),
-                breakdown,
-                mode,
-                width,
+                Inspector {
+                    theme: &Theme::default(),
+                    breakdown,
+                    trend: None,
+                    width,
+                    usage: match scope {
+                        DetailScope::All => session.tokens.total_tokens,
+                        DetailScope::Day(_) => 300,
+                        DetailScope::Undated => 700,
+                    },
+                },
             )
             .iter()
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
             .join("\n")
         };
-        let all = text(DetailScope::All, false, LayoutMode::Wide, 100);
+        let all = text(DetailScope::All, false, 100);
         assert!(all.contains("day-old") && all.contains("day-new") && all.contains("day-unknown"));
         assert!(all.contains("27%"));
         assert!(all.contains("3 records"));
         assert!(all.contains("Cache hit"));
-        let selected = text(DetailScope::Day(day), true, LayoutMode::Wide, 100);
+        let selected = text(DetailScope::Day(day), true, 100);
         assert!(
             selected.contains("Local") && selected.contains("day-new") && selected.contains("300")
         );
@@ -752,7 +853,7 @@ mod tests {
                 && !selected.contains("day-unknown")
                 && !selected.contains("27%")
         );
-        let undated = text(DetailScope::Undated, true, LayoutMode::Narrow, 38);
+        let undated = text(DetailScope::Undated, true, 38);
         assert!(
             undated.contains("Unknown date")
                 && undated.contains("day-unknown")
@@ -762,11 +863,45 @@ mod tests {
         let missing = text(
             DetailScope::Day(day + chrono::Duration::days(10)),
             false,
-            LayoutMode::Wide,
             100,
         );
         assert!(missing.contains("No usage records"));
         assert!(!missing.contains("day-new"));
+    }
+
+    #[test]
+    fn usage_share_tracks_the_selected_day_and_client_scope() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut snapshot = crate::ui::app::daily_test_snapshot([true; 3]);
+        // Simulate other clients in the day aggregate, leaving the session intact.
+        snapshot.dates[0].tokens.total_tokens = 1200;
+        let mut app = App::new(snapshot);
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut summary = |app: &mut App| {
+            terminal
+                .draw(|frame| {
+                    render(
+                        frame,
+                        frame.area(),
+                        app,
+                        &Theme::default(),
+                        LayoutMode::Narrow,
+                    );
+                })
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        assert!(summary(&mut app).contains("100% of usage"));
+        app.switch_tab(ViewTab::Dates);
+        assert!(summary(&mut app).contains("25% of usage"));
+        app.client_filter = crate::ui::app::ClientScope::Gjc;
+        assert!(summary(&mut app).contains("100% of usage"));
     }
 
     #[test]

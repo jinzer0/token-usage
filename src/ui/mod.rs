@@ -12,7 +12,7 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use ratatui::{Terminal, backend::CrosstermBackend, layout::Rect};
-use std::{io, time::Duration};
+use std::io;
 
 pub use app::App;
 
@@ -69,16 +69,22 @@ where
             last_area = frame.area();
             widgets::render(frame, &mut app);
         })?;
-        if !ct_event::poll(Duration::from_millis(200))? {
-            continue;
-        }
-        match ct_event::read()? {
-            Event::Key(key) if event::handle_key_snapshots(&mut app, key, &mut reload)? => break,
-            Event::Mouse(mouse) => event::handle_mouse(&mut app, mouse, last_area),
-            _ => {}
+        // Mouse capture also sends every pointer movement. Wait for an
+        // actionable event before drawing the next frame.
+        loop {
+            match ct_event::read()? {
+                Event::Key(key) => {
+                    if event::handle_key_snapshots(&mut app, key, &mut reload)? {
+                        return Ok(());
+                    }
+                    break;
+                }
+                Event::Mouse(mouse) if event::handle_mouse(&mut app, mouse, last_area) => break,
+                Event::Resize(..) => break,
+                _ => {}
+            }
         }
     }
-    Ok(())
 }
 
 pub struct TerminalGuard;

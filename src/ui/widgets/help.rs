@@ -1,20 +1,32 @@
-use crate::ui::{format, theme::Theme};
+use crate::ui::{app::App, format, theme::Theme};
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Block, Clear, Padding, Paragraph},
 };
 
-pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
+pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     let width = usize::from(area.width.min(72).saturating_sub(2));
     let height = usize::from(area.height.saturating_sub(2));
     let roomy = width >= 62;
+    let search = if app.tab == crate::ui::app::ViewTab::Models {
+        "search models"
+    } else if roomy {
+        "search sessions or workspace paths"
+    } else {
+        "search sessions"
+    };
     let mut lines = if roomy && height >= 20 {
         vec![
             group_header(theme, "Navigation"),
             hint(theme, "1 / 2 / 3", "Sessions / Dates / Models"),
             hint(theme, "4", "Claude isolated tab (press again for subviews)"),
+            hint(
+                theme,
+                "5 / 6",
+                "Overview / Flow · client and period filters",
+            ),
             hint(theme, "Tab / ←→", "focus pane · j/k or ↑↓ move"),
             hint(theme, "g / G", "first / last item · PgUp/PgDn page"),
             hint(theme, "[ / ]", "date · Δ versus previous usage day"),
@@ -28,10 +40,13 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
             hint(theme, "c / f", "cycle client / period filter"),
             hint(theme, "F / n", "custom N days filter"),
             hint(theme, "d / p", "open pinned dates / toggle session pin"),
-            hint(theme, "s", "Last used / Tokens (selected day in Dates)"),
-            hint(theme, "/", "search session, path or model in Models"),
-            hint(theme, "v", "toggle token breakdown"),
-            Line::raw(""),
+            hint(theme, "s", "sort · selected day in Dates, rank in Models"),
+            hint(theme, "/", search),
+            hint(
+                theme,
+                "v / t",
+                "token breakdown / treemap in Sessions and Models",
+            ),
             group_header(theme, "General"),
             hint(theme, "r", "reload (mouse click/wheel supported)"),
             hint(theme, "q / Ctrl+C", "quit (Esc clears active search first)"),
@@ -41,9 +56,9 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         vec![
             group_header(theme, "Navigation"),
             compact(
-                "1/2/3/4",
+                if roomy { "1–4 / 5 / 6" } else { "1/2/3/4" },
                 "Sess/Date/Model/Claude",
-                "Sessions / Dates / Models / Claude",
+                "Sessions / Dates / Models / Claude / Overview / Flow",
             ),
             compact(
                 "Tab / j/k",
@@ -61,7 +76,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
                 "client / period / sort",
                 "client / period / sort (selected day in Dates)",
             ),
-            hint(theme, "/", "search sessions"),
+            hint(theme, "/", search),
             hint(theme, "F / n", "custom N days filter"),
             compact(
                 "d / p",
@@ -69,14 +84,31 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
                 "open pinned dates / toggle session pin",
             ),
             compact(
-                "J/K / v",
+                "J/K / v / t",
                 "scroll / breakdown",
-                "scroll detail / toggle breakdown",
+                "scroll detail / breakdown / treemap",
             ),
             hint(theme, "r / Ctrl+C", "reload / quit"),
         ]
     };
 
+    if roomy && height >= 22 {
+        let mut counts = std::collections::BTreeMap::new();
+        for session in &app.snapshot.sessions {
+            *counts.entry(session.key.client).or_insert(0usize) += 1;
+        }
+        let sources = counts
+            .iter()
+            .map(|(client, count)| format!("{client} {count}"))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let updated = app.snapshot.generated_at.with_timezone(&chrono::Local);
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            format!("  {sources}    {} local", updated.format("%H:%M:%S")),
+            theme.muted_text(),
+        ));
+    }
     lines.retain(|line| {
         line.spans
             .iter()
@@ -90,15 +122,12 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
     }
 
     let popup = centered(area, 72, lines.len().saturating_add(2) as u16);
-    let border_style = theme.border_focused();
     frame.render_widget(Clear, popup);
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::default()
-                .style(theme.surface())
-                .borders(Borders::ALL)
-                .border_style(border_style)
-                .title(Line::styled(" Help · Keybindings ", border_style)),
+                .style(theme.band())
+                .padding(Padding::uniform(1)),
         ),
         popup,
     );
@@ -147,7 +176,14 @@ mod tests {
     fn minimum_size_help_shows_complete_groups_and_close_hint() {
         let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
         terminal
-            .draw(|frame| render(frame, frame.area(), &Theme::default()))
+            .draw(|frame| {
+                render(
+                    frame,
+                    frame.area(),
+                    &App::new(crate::ui::app::daily_test_snapshot([true; 3])),
+                    &Theme::default(),
+                )
+            })
             .unwrap();
         let buffer = terminal.backend().buffer();
         for (row, expected) in [
@@ -165,8 +201,15 @@ mod tests {
     #[test]
     fn help_shows_grouped_headers_when_tall_and_fits_minimum_height() {
         let mut tall = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        tall.draw(|frame| render(frame, frame.area(), &Theme::default()))
-            .unwrap();
+        tall.draw(|frame| {
+            render(
+                frame,
+                frame.area(),
+                &App::new(crate::ui::app::daily_test_snapshot([true; 3])),
+                &Theme::default(),
+            )
+        })
+        .unwrap();
         let tall_text: String = tall
             .backend()
             .buffer()
@@ -180,7 +223,14 @@ mod tests {
 
         let mut short = Terminal::new(TestBackend::new(110, 12)).unwrap();
         short
-            .draw(|frame| render(frame, frame.area(), &Theme::default()))
+            .draw(|frame| {
+                render(
+                    frame,
+                    frame.area(),
+                    &App::new(crate::ui::app::daily_test_snapshot([true; 3])),
+                    &Theme::default(),
+                )
+            })
             .unwrap();
         let short_text: String = short
             .backend()

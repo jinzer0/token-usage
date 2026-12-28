@@ -42,23 +42,6 @@ pub fn percentage(part: u64, total: u64) -> String {
     }
 }
 
-pub fn usage_bar(part: u64, total: u64, width: usize) -> String {
-    if width == 0 {
-        return String::new();
-    }
-    if total == 0 {
-        return "░".repeat(width);
-    }
-    let filled = ((part as f64 / total as f64) * width as f64)
-        .round()
-        .clamp(0.0, width as f64) as usize;
-    format!(
-        "{}{}",
-        "█".repeat(filled),
-        "░".repeat(width.saturating_sub(filled))
-    )
-}
-
 pub fn display_width(value: &str) -> usize {
     UnicodeWidthStr::width(value)
 }
@@ -282,13 +265,6 @@ mod tests {
         assert_eq!(cache_hit_rate(81, 100), Some("81%".into()));
         assert_eq!(cache_hit_rate(150, 100), Some("100%".into()));
         assert_eq!(cache_hit_rate(5, 1000), Some("0.5%".into()));
-    }
-
-    #[test]
-    fn renders_usage_bar() {
-        assert_eq!(usage_bar(50, 100, 10), "█████░░░░░");
-        assert_eq!(usage_bar(0, 100, 4), "░░░░");
-        assert_eq!(usage_bar(1, 1, 3), "███");
     }
 
     #[test]

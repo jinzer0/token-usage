@@ -1,11 +1,15 @@
 mod charts;
 pub(super) mod date_list;
+mod flow;
 mod footer;
 pub(super) mod header;
 mod help;
 pub(super) mod models_view;
+mod overview;
 mod session_detail;
 pub(super) mod session_list;
+pub(super) mod table;
+pub(super) mod treemap;
 
 use crate::ui::{
     app::{App, ViewTab},
@@ -14,7 +18,8 @@ use crate::ui::{
 };
 use ratatui::{
     Frame,
-    text::Line,
+    layout::Rect,
+    text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
 
@@ -29,8 +34,43 @@ fn scrollable_detail<'a>(
     paragraph.scroll((app.detail_scroll.min(u16::MAX as usize) as u16, 0))
 }
 
+fn render_scroll_indicator(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    if app.detail_max_scroll == 0 {
+        return;
+    }
+    let total = app.detail_total_lines;
+    let start = app.detail_scroll + 1;
+    let end = app.detail_scroll + app.detail_viewport_height;
+    let arrow = match (app.detail_scroll > 0, end < total) {
+        (true, true) => "↕",
+        (false, true) => "↓",
+        _ => "↑",
+    };
+    let indicator = Span::styled(
+        format!("L{start}-{end}/{total} {arrow}"),
+        theme.muted_text(),
+    );
+    frame.render_widget(Line::from(indicator).right_aligned(), area);
+}
+
 pub fn render(frame: &mut Frame<'_>, app: &mut App) {
-    let theme = Theme::for_tab(app.tab);
+    render_with_theme(frame, app, &Theme::detect());
+}
+
+fn render_with_theme(frame: &mut Frame<'_>, app: &mut App, theme: &Theme) {
+    paint(frame, app, theme);
+    // Crossterm may emit an empty SGR reset for a color change under NO_COLOR.
+    // Drop colors before diffing so underline, bold and reverse video survive.
+    if theme.monochrome {
+        for cell in &mut frame.buffer_mut().content {
+            cell.fg = ratatui::style::Color::Reset;
+            cell.bg = ratatui::style::Color::Reset;
+            cell.underline_color = ratatui::style::Color::Reset;
+        }
+    }
+}
+
+fn paint(frame: &mut Frame<'_>, app: &mut App, theme: &Theme) {
     let area = frame.area();
     frame.buffer_mut().set_style(area, theme.surface());
     let layout = layout::calculate(area, app.tab);
@@ -42,35 +82,41 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
             ViewTab::Models => {
                 "Enlarge terminal for Models\n3 Models needs 80x14\n1 Sessions · ? help · q quit"
             }
+            ViewTab::Overview | ViewTab::Flow => {
+                "Enlarge terminal for analytics\nMinimum: 80x16\n1 Sessions · ? help · q quit"
+            }
             ViewTab::Sessions => "Enlarge terminal\nMinimum: 40x10\nq quit",
         };
         frame.render_widget(Paragraph::new(message), area);
         if app.help_visible
             && layout::mode_for(area.width, area.height) != layout::LayoutMode::TooSmall
         {
-            help::render(frame, area, &theme);
+            help::render(frame, area, app, theme);
         }
         return;
     }
-    if let Some(rail) = layout.rail {
-        header::render_rail(frame, rail, layout.header, app, &theme);
-    } else {
-        header::render(frame, layout.header, app, &theme);
-    }
-    if app.tab == ViewTab::Models {
-        models_view::render(frame, layout, app, &theme);
-    } else {
-        if let Some(dates) = layout.dates {
-            date_list::render(frame, dates, app, &theme);
+    header::render(frame, layout.header, app, theme);
+    match app.tab {
+        ViewTab::Overview => overview::render(frame, layout.detail, app, theme),
+        ViewTab::Flow => flow::render(frame, layout.detail, app, theme),
+        ViewTab::Models => models_view::render(frame, layout, app, theme),
+        ViewTab::Dates | ViewTab::Sessions => {
+            if let Some(dates) = layout.dates {
+                date_list::render(frame, dates, app, theme);
+            }
+            if let Some(sessions) = layout.sessions {
+                if app.treemap {
+                    treemap::render_expanded(frame, sessions, app, theme);
+                } else {
+                    session_list::render(frame, sessions, app, theme);
+                }
+            }
+            session_detail::render(frame, layout.detail, app, theme, layout.mode);
         }
-        if let Some(sessions) = layout.sessions {
-            session_list::render(frame, sessions, app, &theme);
-        }
-        session_detail::render(frame, layout.detail, app, &theme, layout.mode);
     }
-    footer::render(frame, layout.footer, app, &theme, layout.mode);
+    footer::render(frame, layout.footer, app, theme);
     if app.help_visible {
-        help::render(frame, area, &theme);
+        help::render(frame, area, app, theme);
     }
 }
 
@@ -175,11 +221,15 @@ mod tests {
             "reasoning",
             "120+",
             "Total 1000",
-            "codex 1 · gjc 1 · opencode 1",
+            "3 sessions",
             "Last used",
         ] {
             assert!(text.contains(expected), "missing {expected}: {text}");
         }
+        app.help_visible = true;
+        let help = screen(&draw(&mut app, 180, 40));
+        assert!(help.contains("codex 1 · gjc 1 · opencode 1"));
+        app.help_visible = false;
         app.breakdown = true;
         let text = screen(&draw(&mut app, 180, 40));
         assert!(text.contains("INPUT") && text.contains("REASONING"));
@@ -193,7 +243,8 @@ mod tests {
         let text = screen(&draw(&mut app, 110, 12));
         for expected in [
             "Dates · All sessions",
-            "Sessions · Last used",
+            "Sessions (1)",
+            "Last used",
             "day-new",
             "Total 300",
             "Δ prev usage day",
@@ -379,6 +430,43 @@ mod tests {
     }
 
     #[test]
+    fn monochrome_preserves_active_tab_and_workspace_markers_without_color_commands() {
+        use ratatui::style::{Color, Modifier};
+        let mut theme = Theme::default();
+        theme.monochrome = true;
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
+        let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
+        for claude in [false, true] {
+            if claude {
+                app.switch_claude_subview(ViewTab::Overview);
+            } else {
+                app.switch_main_tab(ViewTab::Flow);
+            }
+            terminal
+                .draw(|frame| render_with_theme(frame, &mut app, &theme))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            assert!(buf.content.iter().all(|cell| cell.bg == Color::Reset
+                && cell.fg == Color::Reset
+                && cell.underline_color == Color::Reset));
+            let marked = |row, modifier| {
+                (0..120)
+                    .map(|x| &buf[(x, row)])
+                    .filter(|cell| cell.modifier.contains(modifier))
+                    .map(|cell| cell.symbol())
+                    .collect::<String>()
+            };
+            assert_eq!(
+                marked(1, Modifier::REVERSED).trim(),
+                if claude { "4 Claude" } else { "6 Flow" }
+            );
+            if claude {
+                assert_eq!(marked(3, Modifier::UNDERLINED), "Overview");
+            }
+        }
+    }
+
+    #[test]
     fn detail_trends_follow_selection_and_unicode_names_fit() {
         let mut snapshot = crate::ui::app::daily_test_snapshot([true; 3]);
         snapshot.sessions[0].name = Some("♥️ this is a long string for a session name".into());
@@ -393,10 +481,41 @@ mod tests {
         assert!(screen(&draw(&mut app, 120, 24)).contains("·····▃█"));
         app.cancel_search();
         app.switch_tab(ViewTab::Models);
-        app.select_model_at(1);
-        assert!(screen(&draw(&mut app, 120, 24)).contains("······█"));
-        app.select_model_at(2);
-        assert!(screen(&draw(&mut app, 120, 24)).contains("·····█·"));
+        // The model inspector highlights the active day on the same calendar axis.
+        let peak_day = |app: &mut App, index| {
+            app.select_model_at(index);
+            let theme = Theme::default();
+            let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+            terminal
+                .draw(|frame| render_with_theme(frame, app, &theme))
+                .unwrap();
+            let peak = theme.heat(1, 1).bg.unwrap();
+            let detail = layout::calculate(Rect::new(0, 0, 120, 24), app.tab).detail;
+            let buffer = terminal.backend().buffer();
+            detail
+                .positions()
+                .map(|pos| &buffer[pos])
+                .filter(|cell| cell.bg == peak)
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        let week = app.recent_days();
+        assert_eq!(peak_day(&mut app, 1), week[6].format("%d").to_string());
+        assert_eq!(peak_day(&mut app, 2), week[5].format("%d").to_string());
+    }
+
+    #[test]
+    fn breakdown_reveals_components_before_scrolling() {
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([false, true, false]));
+        let compact = screen(&draw(&mut app, 80, 19));
+        assert!(compact.contains("1 session ·") && compact.contains("1 model "));
+        app.toggle_breakdown();
+        assert!(screen(&draw(&mut app, 40, 10)).contains("INPUT 200"));
+        app.switch_tab(ViewTab::Models);
+        if !app.breakdown {
+            app.toggle_breakdown();
+        }
+        assert!(screen(&draw(&mut app, 80, 14)).contains("Uncached"));
     }
 
     #[test]
@@ -410,16 +529,17 @@ mod tests {
         assert!(too_small.contains("1 Sessions · ? help · q quit"));
         app.help_visible = true;
         let help = screen(&draw(&mut app, 40, 12));
-        assert!(help.contains("close help"));
+        assert!(help.contains("close help") && help.contains("search models"));
         app.help_visible = false;
 
         let text = screen(&draw(&mut app, 120, 30));
         for expected in [
             "Daily Trend",
-            "All / All",
+            "All clients",
             "peak 2026-03-11 300",
             "avg 200/d",
-            "Models (3) · Tokens",
+            "Models (3)",
+            "Tokens ↓",
             "day-unknown",
             "day-new",
             "day-old",
@@ -440,7 +560,7 @@ mod tests {
         // Select second model and verify detail updates
         app.select_model_at(1);
         let text = screen(&draw(&mut app, 120, 30));
-        assert!(text.contains("Total 300 (300)"));
+        assert!(text.contains("300 tokens"));
     }
 
     #[test]

@@ -1389,6 +1389,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ratatui-textarea"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81f352556099c227d581a48fc7791c8f8569ad9a472a85fa8e4910c33fe1b19a"
+dependencies = [
+ "ratatui-core",
+ "ratatui-widgets",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
 name = "ratatui-widgets"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1404,6 +1416,28 @@ dependencies = [
  "serde",
  "strum",
  "time",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
+name = "ratatui-widgettable"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3796a1b8c350ce806f3bc5aee024f831ee14ae309faacb3ffd4540ad0702850b"
+dependencies = [
+ "ratatui-core",
+ "ratatui-widgets",
+]
+
+[[package]]
+name = "ratcn"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74c4619f89866cc62cc41ed62be7c3204da4e9c59e3d6abc3376dec66fcf5032"
+dependencies = [
+ "ratatui",
+ "ratatui-textarea",
  "unicode-segmentation",
  "unicode-width",
 ]
@@ -1904,7 +1938,7 @@ checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
 
 [[package]]
 name = "token-usage"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1914,14 +1948,27 @@ dependencies = [
  "dirs",
  "predicates",
  "ratatui",
+ "ratatui-widgettable",
+ "ratcn",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tui-chart",
  "unicode-segmentation",
  "unicode-width",
  "walkdir",
+]
+
+[[package]]
+name = "tui-chart"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "490fd4f86acea2db432be9fc63bf16ea41f18360e727dae84e9a58cf58c3b280"
+dependencies = [
+ "ratatui",
+ "unicode-width",
 ]
 
 [[package]]
