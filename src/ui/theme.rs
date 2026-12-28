@@ -18,6 +18,16 @@ impl Default for Theme {
     }
 }
 
+/// Mix terminal RGB colors without inventing RGB output for indexed terminals.
+fn tint(base: Color, accent: Color, percent: u16) -> Option<Color> {
+    let (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) = (base, accent) else {
+        return None;
+    };
+    let mix =
+        |a: u8, b: u8| ((u16::from(a) * (100 - percent) + u16::from(b) * percent) / 100) as u8;
+    Some(Color::Rgb(mix(r, x), mix(g, y), mix(b, z)))
+}
+
 impl Theme {
     pub fn detect() -> Self {
         let env = |name| std::env::var(name).unwrap_or_default();
@@ -67,6 +77,25 @@ impl Theme {
         Style::default().fg(self.colors.series[index % self.colors.series.len()])
     }
 
+    pub fn flow_model(&self, index: usize) -> Style {
+        Style::default().fg(self.colors.flow_models[index % self.colors.flow_models.len()])
+    }
+
+    pub fn flow_ribbon(&self, color: Style, selected: Option<bool>) -> Style {
+        let strength = match selected {
+            Some(true) => return color.add_modifier(Modifier::BOLD),
+            None => 73,
+            Some(false) => 24,
+        };
+        if let Some(tone) = tint(self.colors.canvas, color.fg.unwrap_or_default(), strength) {
+            color.fg(tone)
+        } else if selected == Some(false) {
+            self.muted_text().add_modifier(Modifier::DIM)
+        } else {
+            color
+        }
+    }
+
     pub fn tile(&self, index: Option<usize>, active: bool) -> Style {
         let Some(index) = index else {
             return self.band();
@@ -79,21 +108,17 @@ impl Theme {
             };
         }
         let color = self.colors.series[index % self.colors.series.len()];
-        let ink = if self.colors.canvas == Color::Reset {
-            Color::Black
-        } else {
-            self.colors.canvas
-        };
+        let background =
+            tint(self.colors.canvas, color, if active { 20 } else { 10 }).unwrap_or(if active {
+                self.colors.selection
+            } else {
+                self.colors.panel
+            });
+        let style = Style::default().bg(background).fg(color);
         if active {
-            return Style::default().fg(ink).bg(color);
-        }
-        match (self.colors.canvas, color) {
-            (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) => {
-                let tint = |base: u8, tone: u8| ((u16::from(base) * 3 + u16::from(tone)) / 4) as u8;
-                self.primary_text()
-                    .bg(Color::Rgb(tint(r, x), tint(g, y), tint(b, z)))
-            }
-            _ => self.band().fg(color),
+            style.add_modifier(Modifier::BOLD)
+        } else {
+            style
         }
     }
 
@@ -191,7 +216,7 @@ impl Theme {
         if self.monochrome {
             self.title().add_modifier(Modifier::REVERSED)
         } else {
-            self.title().fg(self.colors.on_mint).bg(self.colors.mint)
+            self.selected_row_focused()
         }
     }
     pub fn subtab_active(&self) -> Style {
@@ -201,12 +226,7 @@ impl Theme {
         self.muted_text()
     }
     pub fn selected_row_focused(&self) -> Style {
-        let fg = if self.colors.selection == self.colors.mint {
-            Color::Black
-        } else {
-            self.colors.mint
-        };
-        self.selected_row().fg(fg).bg(self.colors.selection)
+        self.selected_row().bg(self.colors.selection)
     }
     pub fn selected_row_unfocused(&self) -> Style {
         self.selected_row()
@@ -279,7 +299,21 @@ mod tests {
                 assert_ne!(theme.hint_key(), theme.hint_desc());
                 assert_ne!(theme.chart_bar(), theme.chart_peak());
                 assert_ne!(theme.filter_badge().bg, theme.surface().bg);
-                assert_eq!(theme.series(0).fg, theme.tab_active().bg);
+                assert_ne!(theme.series(0).fg, theme.tab_active().bg);
+                let mut used = (0..4).map(|i| theme.series(i).fg).collect::<Vec<_>>();
+                for i in 0..6 {
+                    let color = theme.flow_model(i);
+                    assert!(!used.contains(&color.fg));
+                    used.push(color.fg);
+                    assert_ne!(
+                        theme.flow_ribbon(color, None),
+                        theme.flow_ribbon(color, Some(false))
+                    );
+                    let tile = theme.tile(Some(i), true);
+                    assert_ne!(tile.bg, tile.fg);
+                    assert_ne!(tile.bg, theme.series(i).fg);
+                    assert_ne!(tile, theme.tile(Some(i), false));
+                }
                 assert_ne!(theme.tab_active().fg, theme.tab_active().bg);
                 assert_eq!(theme.column_header().bg, theme.band().bg);
                 assert_eq!(theme.selection(true), theme.selected_row_focused());

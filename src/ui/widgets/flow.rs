@@ -11,11 +11,11 @@ use chrono::Local;
 use ratatui::{
     Frame,
     layout::{Margin, Rect},
-    style::{Color, Modifier},
+    style::Modifier,
     text::{Line, Span},
 };
 use std::collections::BTreeMap;
-use tui_chart::{Sankey, SankeyLink};
+mod chart;
 
 const CLIENTS: [&str; 4] = ["Codex", "GJC", "OpenCode", "Claude"];
 const KINDS: [&str; 4] = ["Cache read", "New input", "Output", "Unknown"];
@@ -63,18 +63,25 @@ impl Mix {
         self.merge(&row);
     }
 
-    fn primary_client(&self) -> usize {
-        (0..4).max_by_key(|&i| self.clients[i]).unwrap()
+    // With fixed outer columns a pair of ribbons crosses exactly when the
+    // upper model connects below the lower model. Weight by both volumes.
+    fn crossings_above(&self, lower: &Self) -> f64 {
+        let cost = |a: &[u64; 4], b: &[u64; 4]| {
+            (1..4)
+                .map(|i| a[i] as f64 * b[..i].iter().map(|&n| n as f64).sum::<f64>())
+                .sum::<f64>()
+        };
+        cost(&self.clients, &lower.clients) + cost(&self.kinds, &lower.kinds)
     }
 }
 
-struct Flow<'a> {
-    models: Vec<(&'a str, Mix)>,
+struct Flow {
+    models: Vec<(String, Mix)>,
     sum: Mix,
 }
 
-impl<'a> Flow<'a> {
-    fn collect(app: &'a App, height: u16) -> Self {
+impl Flow {
+    fn collect<'a>(app: &'a App, height: u16) -> Self {
         let today = Local::now().date_naive();
         let mut by_model = BTreeMap::<Option<&str>, Mix>::new();
         let mut include = |client, tokens: &TokenStats, models: &'a [ModelStats]| {
@@ -110,18 +117,28 @@ impl<'a> Flow<'a> {
         let mut models: Vec<_> = by_model
             .into_iter()
             .filter(|(_, m)| m.total() > 0)
-            .map(|(name, m)| (name.unwrap_or("Unknown model"), m))
+            .map(|(name, m)| {
+                // Keep synthetic groups distinct from literal model names.
+                let label = match name {
+                    None => "Unknown model".to_owned(),
+                    Some(s) if matches!(s, "Other" | "Unknown model") || s.starts_with('"') => {
+                        format!(r#""{s}""#)
+                    }
+                    Some(s) => s.to_owned(),
+                };
+                (label, m)
+            })
             .collect();
         models.sort_by_key(|(_, m)| std::cmp::Reverse(m.total()));
         let mut sum = Mix::default();
         for (_, model) in &models {
             sum.merge(model);
         }
-        // Sankey paints at least half a cell per node. Group sub-pixel
+        // Each terminal row contains four Braille dots. Group sub-dot
         // models before their minimum heights push later labels offscreen.
         let capacity = if height >= 16 { 6 } else { 4 };
         let gaps = (models.len().min(capacity).saturating_sub(1) as u16) * gap(height);
-        let pixels = 2 * u128::from(height.saturating_sub(gaps).max(1));
+        let pixels = 4 * u128::from(height.saturating_sub(gaps).max(1));
         let visible = models
             .partition_point(|(_, m)| u128::from(m.total()) * pixels >= u128::from(sum.total()));
         let limit = (visible + 1).clamp(2, capacity);
@@ -130,19 +147,75 @@ impl<'a> Flow<'a> {
             for (_, m) in models.drain(limit - 1..) {
                 other.merge(&m);
             }
-            models.push(("Other", other));
+            models.push(("Other".into(), other));
         }
-        // Keep adjacent ribbons from the same client together.
-        models.sort_by_key(|(_, m)| m.primary_client());
-        Self { models, sum }
+        let mut flow = Self { models, sum };
+        flow.order_models();
+        flow
+    }
+
+    fn order_models(&mut self) {
+        // At most six models. For each subset find its best first model,
+        // reusing the optimum for the remaining stack. Ties keep size order.
+        let n = self.models.len();
+        let cost: Vec<Vec<_>> = self
+            .models
+            .iter()
+            .map(|(_, a)| {
+                self.models
+                    .iter()
+                    .map(|(_, b)| a.crossings_above(b))
+                    .collect()
+            })
+            .collect();
+        let mut best = vec![(0.0, 0); 1 << n];
+        for mask in 1..best.len() {
+            let mut min = f64::INFINITY;
+            for (i, row) in cost.iter().enumerate() {
+                if mask & (1 << i) == 0 {
+                    continue;
+                }
+                let rest = mask ^ (1 << i);
+                let score = best[rest].0
+                    + (0..n)
+                        .filter(|j| rest & (1 << j) != 0)
+                        .map(|j| row[j])
+                        .sum::<f64>();
+                if score < min {
+                    best[mask] = (score, i);
+                    min = score;
+                }
+            }
+        }
+        let mut mask = best.len() - 1;
+        let mut models = std::mem::take(&mut self.models);
+        while mask != 0 {
+            let i = best[mask].1;
+            self.models.push(std::mem::take(&mut models[i]));
+            mask ^= 1 << i;
+        }
     }
 }
 
 fn gap(height: u16) -> u16 {
-    if height >= 16 { 2 } else { 1 }
+    // Six labels require one row apiece. Keep at least another six rows
+    // for proportional sizing before spending ten rows on double gaps.
+    if height >= 22 { 2 } else { 1 }
 }
 
-pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
+    app.flow_nodes.clear();
+    draw(frame, area, app, theme);
+    if !app
+        .flow_nodes
+        .iter()
+        .any(|(key, _)| Some(key) == app.flow_focus.as_ref())
+    {
+        app.flow_focus = None;
+    }
+}
+
+fn draw(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
     let area = area.inner(Margin::new(2, 0));
     let mut rows = area.rows();
     let Some(title) = rows.next() else { return };
@@ -220,9 +293,9 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     frame.render_widget(line.centered(), footer);
 
     if theme.monochrome || body.width < 76 || body.height < 9 {
-        render_table(frame, body, &flow, theme);
+        render_table(frame, body, &flow, theme, app);
     } else {
-        render_chart(frame, body, &flow, theme);
+        chart::render(frame, body, &flow, theme, app);
     }
 }
 
@@ -233,101 +306,7 @@ fn compact(n: u64) -> String {
     }
 }
 
-fn render_chart(frame: &mut Frame<'_>, area: Rect, flow: &Flow<'_>, theme: &Theme) {
-    // tui-chart shades ribbons in RGB and converts every indexed color to
-    // the same gray. Use named series for layout in limited-color terminals
-    // and translate both bars and ribbons back to native styles below.
-    let ansi = Theme::default();
-    let truecolor = matches!(theme.series(0).fg, Some(Color::Rgb(..)));
-    let colors = if truecolor { theme } else { &ansi };
-    let color = |i| colors.series(i).fg.unwrap_or_default();
-    let ribbons = [0, 1, 2, 3].map(|i| tui_chart::util::darken(color(i), 0.55));
-    let labels = |names: [&str; 4], counts: [u64; 4]| {
-        std::array::from_fn::<_, 4, _>(|i| format!("{} {}", names[i], compact(counts[i])))
-    };
-    let clients = labels(CLIENTS, flow.sum.clients);
-    let kinds = labels(KINDS, flow.sum.kinds);
-    // Sankey identifies nodes by label and draws one cell per char. Use
-    // unique anchors and let ratatui lay out arbitrary Unicode model names.
-    let ids = ["①", "②", "③", "④", "⑤", "⑥"];
-    let mut links = Vec::new();
-    for (i, client) in clients.iter().enumerate() {
-        for (j, (_, model)) in flow.models.iter().enumerate() {
-            if model.clients[i] > 0 {
-                links.push(SankeyLink::new(client, ids[j], model.clients[i] as f64));
-            }
-        }
-    }
-    for (i, kind) in kinds.iter().enumerate() {
-        for (j, (_, model)) in flow.models.iter().enumerate() {
-            if model.kinds[i] > 0 {
-                links.push(SankeyLink::new(ids[j], kind, model.kinds[i] as f64));
-            }
-        }
-    }
-    let mut chart = Sankey::new(links)
-        .show_values(false)
-        .node_gap(gap(area.height));
-    for i in 0..4 {
-        chart = chart
-            .node_color(&clients[i], color(i))
-            .node_color(&kinds[i], color(i));
-    }
-    for (j, (_, model)) in flow.models.iter().enumerate() {
-        chart = chart.node_color(ids[j], color(model.primary_client()));
-    }
-    frame.render_widget(chart, area);
-    let right = kinds
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| flow.sum.kinds[*i] > 0)
-        .map(|(_, s)| s.len())
-        .max()
-        .unwrap_or_default();
-    let end = area.right() - right as u16 - 3;
-    let buf = frame.buffer_mut();
-    let mut anchors = Vec::new();
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            let cell = &mut buf[(x, y)];
-            if !cell.modifier.contains(Modifier::BOLD) {
-                if !truecolor {
-                    if let Some(i) = ribbons.iter().position(|&shade| shade == cell.fg) {
-                        cell.set_style(theme.series(i).add_modifier(Modifier::DIM));
-                    } else if let Some(i) = (0..4).find(|&i| color(i) == cell.fg) {
-                        cell.set_style(theme.series(i));
-                    }
-                }
-                continue;
-            }
-            cell.set_style(theme.title());
-            if let Some(j) = ids.iter().position(|id| *id == cell.symbol()) {
-                anchors.push((x, y, j));
-            }
-        }
-    }
-    for (x, y, j) in anchors {
-        let (name, model) = &flow.models[j];
-        let n = compact(model.total());
-        let available = end.saturating_sub(x) as usize;
-        let max = available.saturating_sub(n.len() + 3);
-        let name = if format::display_width(name) > max
-            || flow.models.iter().filter(|(s, _)| s == name).count() > 1
-        {
-            format!(
-                "{} {}",
-                ids[j],
-                format::truncate_ellipsis(name, max.saturating_sub(2))
-            )
-        } else {
-            name.to_string()
-        };
-        let label = format!(" {name} {n} ");
-        buf.set_stringn(x, y, label, available, theme.surface().patch(theme.title()));
-    }
-}
-
-fn render_table(frame: &mut Frame<'_>, area: Rect, flow: &Flow<'_>, theme: &Theme) {
+fn render_table(frame: &mut Frame<'_>, area: Rect, flow: &Flow, theme: &Theme, app: &mut App) {
     let mut rows = area.rows();
     let Some(title) = rows.next() else { return };
     let mut header = Line::styled("Client → Model", theme.column_header());
@@ -363,6 +342,14 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, flow: &Flow<'_>, theme: &Them
         for n in model.kinds.into_iter().take(columns).chain([model.total()]) {
             line.push_span(format::pad_left(&compact(n), w));
         }
+        if Some(name) == app.flow_focus.as_ref() {
+            line = line.style(if theme.monochrome {
+                theme.title().add_modifier(Modifier::REVERSED)
+            } else {
+                theme.selection(true)
+            });
+        }
+        app.flow_nodes.push((name.clone(), row));
         frame.render_widget(line, row);
     }
 }
@@ -421,7 +408,7 @@ mod tests {
         app
     }
 
-    fn screen(app: &App, width: u16, height: u16, mono: bool) -> String {
+    fn screen(app: &mut App, width: u16, height: u16, mono: bool) -> String {
         let mut theme = Theme::default();
         theme.monochrome = mono;
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -449,17 +436,17 @@ mod tests {
         app.period_filter = PeriodFilter::Today;
         assert_eq!(Flow::collect(&app, 9).sum.total(), 200);
         app.client_filter = ClientScope::Gjc;
-        assert!(screen(&app, 80, 13, false).contains("No tokens"));
+        assert!(screen(&mut app, 80, 13, false).contains("No tokens"));
     }
 
     #[test]
     fn invalid_breakdowns_do_not_invent_usage_or_overflow() {
         let mut row = session(Client::Claude, "test", u64::MAX, true);
         row.models[0].tokens.input_total = u64::MAX;
-        let app = app(vec![row]);
+        let mut app = app(vec![row]);
         let flow = Flow::collect(&app, 9);
         assert_eq!(flow.sum.kinds, [0, 0, 0, u64::MAX]);
-        let screen = screen(&app, 80, 13, false);
+        let screen = screen(&mut app, 80, 13, false);
         assert!(
             screen.contains("Unknown")
                 && screen.contains("Claude")
@@ -475,9 +462,9 @@ mod tests {
             .enumerate()
             .map(|(i, name)| session(Client::Claude, name, if i == 0 { 999_995 } else { 1 }, true))
             .collect();
-        let app = App::with_snapshots(aggregate(vec![]).unwrap(), claude, None, true);
+        let mut app = App::with_snapshots(aggregate(vec![]).unwrap(), claude, None, true);
         for (width, height) in [(112, 21), (120, 25)] {
-            let text = screen(&app, width, height, false);
+            let text = screen(&mut app, width, height, false);
             assert!(
                 text.contains("Claude") && text.contains("1,000,000 tokens"),
                 "{text}"
@@ -488,7 +475,7 @@ mod tests {
 
     #[test]
     fn sankey_keeps_distinct_nodes_and_other_at_minimum_width() {
-        let app = app([
+        let mut app = app([
             "Output",
             "Codex",
             "長いモデル① abcdefghijklmnopqrstuvwxyz",
@@ -504,7 +491,7 @@ mod tests {
         assert_eq!(flow.models.len(), 4);
         assert_eq!(flow.models.last().unwrap().1.total(), 60);
         assert_eq!(flow.sum.total(), 210);
-        let text = screen(&app, 80, 13, false);
+        let text = screen(&mut app, 80, 13, false);
         assert!(
             text.contains("Other 60")
                 && text.contains("Output 60")
@@ -513,8 +500,140 @@ mod tests {
                 && text.contains("… 40"),
             "{text}"
         );
-        assert!(text.contains('█'));
-        let mono = screen(&app, 112, 21, true);
+        assert!(text.contains('\u{28ff}') && !text.contains('█'), "{text}");
+        let mono = screen(&mut app, 112, 21, true);
         assert!(mono.contains("Codex → Output") && !mono.contains('█'));
+    }
+    #[test]
+    fn six_models_retain_weight_and_long_labels_leave_visible_outgoing_paths() {
+        let mut app = app((0..6)
+            .map(|i| {
+                session(
+                    Client::Codex,
+                    &format!("model-{i}-with-a-very-long-name"),
+                    if i == 0 { 75 } else { 5 },
+                    true,
+                )
+            })
+            .collect());
+        screen(&mut app, 80, 20, false);
+        assert_eq!(app.flow_nodes.len(), 6);
+        let largest = app
+            .flow_nodes
+            .iter()
+            .find(|(name, _)| name.starts_with("model-0"))
+            .unwrap()
+            .1;
+        for (name, node) in &app.flow_nodes {
+            if !name.starts_with("model-0") {
+                assert!(largest.height > node.height);
+            }
+            // The rightmost node starts before the token-type labels.
+            assert!(node.right() + 4 <= 80 - 2 - 2 - "Cache read 47 ".len() as u16);
+        }
+    }
+
+    #[test]
+    fn orders_models_by_crossings_on_both_sides() {
+        let mut a = session(Client::Codex, "output", 200, true);
+        a.models[0].tokens = TokenStats {
+            total_tokens: 200,
+            output_total: 200,
+            ..Default::default()
+        };
+        let mut b = session(Client::Codex, "cache", 100, true);
+        b.models[0].tokens = TokenStats {
+            total_tokens: 100,
+            input_total: 100,
+            cache_read: 100,
+            ..Default::default()
+        };
+        let app = app(vec![a, b, session(Client::Claude, "third", 300, true)]);
+        let flow = Flow::collect(&app, 20);
+        assert_eq!(
+            flow.models
+                .iter()
+                .map(|(s, _)| s.as_str())
+                .collect::<Vec<_>>(),
+            ["cache", "output", "third"]
+        );
+    }
+
+    #[test]
+    fn focus_colors_both_halves_and_survives_table_fallback() {
+        let mut app = app(vec![
+            session(Client::Claude, "beta", 300, true),
+            session(Client::Codex, "alpha", 200, true),
+        ]);
+        let theme = Theme::default();
+        let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        app.flow_focus = Some("alpha".into());
+        term.draw(|f| render(f, f.area(), &mut app, &theme))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let [(first, a), (second, b)] = app.flow_nodes.as_slice() else {
+            panic!()
+        };
+        assert_eq!((first.as_str(), second.as_str()), ("alpha", "beta"));
+        assert!(a.bottom() <= b.top());
+        let mut partial = false;
+        for (x, color) in [
+            (a.x - 6, theme.series(0)),
+            (a.right() + 2, theme.flow_model(0)),
+        ] {
+            let mut selected = false;
+            let mut dimmed = false;
+            for y in 2..22 {
+                let cell = &buf[(x, y)];
+                let ch = cell.symbol().chars().next().unwrap();
+                if ch == ' ' {
+                    continue;
+                }
+                assert!(('⠁'..='⣿').contains(&ch));
+                partial |= ch != '⣿';
+                if cell.modifier.contains(Modifier::BOLD) {
+                    assert_eq!(Some(cell.fg), color.fg);
+                    assert!(!cell.modifier.contains(Modifier::DIM));
+                    selected = true;
+                }
+                dimmed |= cell.modifier.contains(Modifier::DIM);
+            }
+            assert!(selected && dimmed);
+        }
+        assert!(partial);
+        let text = screen(&mut app, 72, 15, true);
+        assert!(text.contains("alpha") && text.contains("beta") && text.contains("500 tokens"));
+        assert_eq!(app.flow_nodes.len(), 2);
+        assert_eq!(app.flow_focus.as_deref(), Some("alpha"));
+        app.snapshot.sessions.clear();
+        screen(&mut app, 120, 24, false);
+        assert!(app.flow_nodes.is_empty() && app.flow_focus.is_none());
+    }
+
+    #[test]
+    fn first_and_last_labels_stay_inside_compact_plot() {
+        let mut app = app(vec![
+            session(Client::Codex, "alpha", 100, true),
+            session(Client::Gjc, "beta", 100, true),
+            session(Client::OpenCode, "gamma", 100, true),
+            session(Client::Claude, "delta", 100, true),
+        ]);
+        for name in ["alpha", "delta"] {
+            app.flow_focus = Some(name.into());
+            let text = screen(&mut app, 80, 16, false);
+            assert!(text.contains(&format!("›{name} 100")), "{text}");
+            assert_eq!(app.flow_nodes.len(), 4);
+            for (key, rect) in &app.flow_nodes {
+                assert!(rect.top() >= 2 && rect.bottom() <= 14 && rect.right() <= 78);
+                assert!(
+                    text.lines()
+                        .skip(rect.top() as usize)
+                        .take(rect.height as usize)
+                        .any(|line| line.contains(key))
+                );
+            }
+            let text = screen(&mut app, 80, 16, true);
+            assert!(text.contains(name) && !text.contains('⣿'));
+        }
     }
 }

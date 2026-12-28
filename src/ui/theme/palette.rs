@@ -32,7 +32,6 @@ impl Depth {
 pub(super) struct Palette {
     pub canvas: Color,
     pub panel: Color,
-    pub on_mint: Color,
     pub selection: Color,
     pub text: Color,
     pub secondary: Color,
@@ -42,6 +41,7 @@ pub(super) struct Palette {
     pub warning: Color,
     pub error: Color,
     pub series: [Color; 4],
+    pub flow_models: [Color; 6],
     pub heat: [Color; 6],
 }
 
@@ -54,8 +54,7 @@ impl Palette {
             return Self {
                 canvas: shade(0xf5f9fb, 255, Reset),
                 panel: shade(0xe6edf2, 254, Reset),
-                on_mint: shade(0xf5f9fb, 255, Black),
-                selection: shade(0xd0e5e3, 158, Cyan),
+                selection: shade(0xd9eae9, 253, Gray),
                 text,
                 secondary: shade(0x354e64, 238, Black),
                 muted: shade(0x506777, 240, DarkGray),
@@ -68,6 +67,14 @@ impl Palette {
                     shade(0x246aa0, 25, Blue),
                     shade(0x7850a0, 97, Magenta),
                     shade(0xa85619, 130, Yellow),
+                ],
+                flow_models: [
+                    shade(0x9e3f64, 125, Red),
+                    shade(0x326540, 22, Green),
+                    shade(0x4748a5, 61, LightBlue),
+                    shade(0x94550a, 94, LightRed),
+                    shade(0x006879, 30, LightCyan),
+                    shade(0x674878, 60, DarkGray),
                 ],
                 heat: [
                     shade(0xe1e6f5, 254, Reset),
@@ -84,8 +91,7 @@ impl Palette {
         Self {
             canvas: shade(0x10171e, 233, Reset),
             panel: shade(0x1c242d, 235, Reset),
-            on_mint: shade(0x10171e, 233, Black),
-            selection: shade(0x1d3636, 23, Cyan),
+            selection: shade(0x213838, 236, DarkGray),
             text,
             secondary: shade(0xc4cfdd, 252, Gray),
             muted: shade(0x9aacbf, 248, Gray),
@@ -98,6 +104,14 @@ impl Palette {
                 shade(0x84bdf4, 110, LightBlue),
                 shade(0xc59afa, 183, LightMagenta),
                 shade(0xf0bf77, 222, LightYellow),
+            ],
+            flow_models: [
+                shade(0x77d7e9, 81, LightCyan),
+                shade(0xf499ac, 211, LightRed),
+                shade(0xb7d889, 150, LightGreen),
+                shade(0xb2aaff, 147, Magenta),
+                shade(0xf5a477, 216, Yellow),
+                shade(0xd0d9e7, 252, Gray),
             ],
             heat: [
                 shade(0x2a3043, 235, Reset),

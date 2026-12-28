@@ -200,7 +200,10 @@ fn read_index(root: &Path, summary: &mut ScanSummary) -> HashMap<String, String>
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if let Ok(MaybeMap(Some(entry))) = serde_json::from_str::<MaybeMap<IndexLine>>(trimmed) {
             let id = entry.id.or(entry.session_id).or(entry.session_id_camel);
-            let name = entry.name.or(entry.title);
+            let name = [entry.name, entry.thread_name, entry.title]
+                .into_iter()
+                .flatten()
+                .find(|value| !value.trim().is_empty());
             if let (Some(id), Some(name)) = (id, name) {
                 names.insert(id, name);
             }
@@ -505,6 +508,8 @@ struct IndexLine {
     session_id_camel: Option<String>,
     #[serde(deserialize_with = "deserialize_lossy_string")]
     name: Option<String>,
+    #[serde(deserialize_with = "deserialize_lossy_string")]
+    thread_name: Option<String>,
     #[serde(deserialize_with = "deserialize_lossy_string")]
     title: Option<String>,
 }
@@ -1151,6 +1156,24 @@ fn token_stats(v: &serde_json::Value) -> Result<TokenStats> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn index_prefers_explicit_names_and_keeps_latest_nonblank_thread_name() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("session_index.jsonl"),
+            r#"{"id":"a","name":"Explicit","thread_name":"Other"}
+{"sessionId":"b","title":"Original"}
+{"session_id":"b","name":" ","thread_name":"새 이름","title":"Other"}
+{"id":"b","thread_name":" "}
+{"id":"c","thread_name":42,"title":"Legacy"}"#,
+        )
+        .unwrap();
+        let names = read_index(root.path(), &mut ScanSummary::default());
+        assert_eq!(names["a"], "Explicit");
+        assert_eq!(names["b"], "새 이름");
+        assert_eq!(names["c"], "Legacy");
+    }
 
     #[test]
     fn metadata_uses_official_parents_not_fork_or_shared_session_id() {

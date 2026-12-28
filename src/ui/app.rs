@@ -5,7 +5,7 @@ use crate::{
     domain::{Client, ReasoningEffort, SessionKey, TokenStats},
 };
 use chrono::{Duration, Local, NaiveDate};
-use ratatui::widgets::ListState;
+use ratatui::{layout::Rect, widgets::ListState};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -169,7 +169,8 @@ pub struct ModelAggregateRow {
     pub session_count: usize,
     pub clients: Vec<Client>,
     pub efforts: Vec<EffortStats>,
-    pub top_sessions: Vec<(SessionKey, Option<String>, u64)>,
+    /// Session index in the active snapshot and tokens attributable to this model.
+    pub top_sessions: Vec<(usize, u64)>,
 }
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct DailyTrendPoint {
@@ -256,6 +257,7 @@ struct WorkspaceState {
     selected_session: Option<SessionKey>,
     model_list_state: ListState,
     selected_model: Option<String>,
+    flow_focus: Option<String>,
     model_sort: ModelSort,
     detail_scroll: usize,
     treemap: bool,
@@ -281,6 +283,7 @@ impl WorkspaceState {
             selected_session: initial,
             model_list_state: ListState::default(),
             selected_model: None,
+            flow_focus: None,
             model_sort: ModelSort::Tokens,
             detail_scroll: 0,
             treemap: false,
@@ -311,6 +314,10 @@ pub struct App {
     pub model_rows: Vec<ModelAggregateRow>,
     pub model_list_state: ListState,
     pub selected_model: Option<String>,
+    pub(super) flow_focus: Option<String>,
+    // The chart's grouping and ordering depend on the available space.
+    // Navigate only the model labels actually drawn in the last frame.
+    pub(super) flow_nodes: Vec<(String, Rect)>,
     pub trend_points: Vec<DailyTrendPoint>,
     pub trend_today: NaiveDate,
     pub model_sort: ModelSort,
@@ -379,6 +386,8 @@ impl App {
             model_rows: Vec::new(),
             model_list_state: ListState::default(),
             selected_model: None,
+            flow_focus: None,
+            flow_nodes: Vec::new(),
             trend_points: Vec::new(),
             trend_today: Local::now().date_naive(),
             model_sort: ModelSort::Tokens,
@@ -457,6 +466,8 @@ impl App {
             &mut self.selected_model,
             &mut self.other_workspace.selected_model,
         );
+        std::mem::swap(&mut self.flow_focus, &mut self.other_workspace.flow_focus);
+        self.flow_nodes.clear();
         std::mem::swap(&mut self.model_sort, &mut self.other_workspace.model_sort);
         std::mem::swap(
             &mut self.detail_scroll,
@@ -1111,6 +1122,20 @@ impl App {
         self.session_list_state
             .select(self.selected_filtered_position());
     }
+    pub(super) fn move_flow(&mut self, delta: isize) {
+        let Some(last) = self.flow_nodes.len().checked_sub(1) else {
+            return;
+        };
+        let index = self
+            .flow_nodes
+            .iter()
+            .position(|(name, _)| self.flow_focus.as_ref() == Some(name))
+            .map_or(if delta < 0 { last } else { 0 }, |i| {
+                i.saturating_add_signed(delta).min(last)
+            });
+        self.flow_focus = Some(self.flow_nodes[index].0.clone());
+    }
+
     pub(super) fn move_model(&mut self, delta: isize) {
         if self.model_rows.is_empty() {
             return;
@@ -1263,12 +1288,12 @@ impl App {
             record_count: u64,
             clients: BTreeSet<Client>,
             efforts: BTreeMap<Option<ReasoningEffort>, (TokenStats, u64)>,
-            top_sessions: Vec<(SessionKey, Option<String>, u64)>,
+            top_sessions: Vec<(usize, u64)>,
         }
         let mut model_map: BTreeMap<String, ModelAccum> = BTreeMap::new();
         let mut trend_map: BTreeMap<NaiveDate, (u64, u64)> = BTreeMap::new();
 
-        for session in &self.snapshot.sessions {
+        for (session_index, session) in self.snapshot.sessions.iter().enumerate() {
             if !self.client_filter.matches(session.key.client) {
                 continue;
             }
@@ -1332,11 +1357,9 @@ impl App {
                     add_tokens(&mut eff_entry.0, &eff.tokens);
                     eff_entry.1 = eff_entry.1.saturating_add(eff.record_count);
                 }
-                accum.top_sessions.push((
-                    session.key.clone(),
-                    session.name.clone(),
-                    tokens.total_tokens,
-                ));
+                accum
+                    .top_sessions
+                    .push((session_index, tokens.total_tokens));
             }
         }
 
@@ -1359,8 +1382,12 @@ impl App {
                         .then_with(|| effort_name(&a.effort).cmp(&effort_name(&b.effort)))
                 });
                 accum.top_sessions.sort_by(|a, b| {
-                    b.2.cmp(&a.2)
-                        .then_with(|| a.0.qualified().cmp(&b.0.qualified()))
+                    b.1.cmp(&a.1).then_with(|| {
+                        self.snapshot.sessions[a.0]
+                            .key
+                            .qualified()
+                            .cmp(&self.snapshot.sessions[b.0].key.qualified())
+                    })
                 });
                 let session_count = accum.top_sessions.len();
                 accum.top_sessions.truncate(10);
@@ -1544,10 +1571,7 @@ fn matches_session(session: &SessionStats, query: &str) -> bool {
     query.is_empty()
         || session.key.id.0.to_ascii_lowercase().contains(query)
         || session.key.qualified().to_ascii_lowercase().contains(query)
-        || session
-            .name
-            .as_deref()
-            .unwrap_or_default()
+        || super::format::session_label(session)
             .to_ascii_lowercase()
             .contains(query)
         || session

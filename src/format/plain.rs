@@ -1,3 +1,4 @@
+use super::single_line;
 use crate::{
     aggregate::{AggregateSnapshot, SessionStats},
     time::{GroupBy, bucket_label},
@@ -72,13 +73,13 @@ pub fn detail(session: &SessionStats, verbose: bool) -> String {
     let mut out = String::new();
     out.push_str(&format!("session {}\n", session.key.qualified()));
     if let Some(name) = &session.name {
-        out.push_str(&format!("name {}\n", name));
+        out.push_str(&format!("name {}\n", single_line(name)));
     }
     if let Some(parent) = &session.parent {
         out.push_str(&format!("parent {}\n", parent.qualified()));
     }
     if let Some(workspace) = &session.workspace {
-        out.push_str(&format!("workspace {}\n", workspace));
+        out.push_str(&format!("workspace {}\n", single_line(workspace)));
     }
     out.push_str(&format!(
         "total {} input {} output {} reasoning {}\n",
@@ -118,10 +119,7 @@ pub fn detail(session: &SessionStats, verbose: bool) -> String {
 }
 
 fn display_name(session: &SessionStats) -> String {
-    session
-        .name
-        .clone()
-        .unwrap_or_else(|| session.key.id.0.clone())
+    single_line(session.name.as_deref().unwrap_or(&session.key.id.0))
 }
 
 fn reasoning(tokens: &crate::domain::TokenStats) -> String {

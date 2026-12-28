@@ -517,14 +517,14 @@ fn model_detail_lines(
         lines.push(Line::default());
     }
     lines.push(Line::styled("Top Sessions", theme.title()));
-    for (key, name, tokens) in &row.top_sessions {
-        let tag = match key.client {
+    for (index, tokens) in &row.top_sessions {
+        let session = &app.snapshot.sessions[*index];
+        let tag = match session.key.client {
             Client::Codex => "C",
             Client::Gjc => "G",
             Client::OpenCode => "O",
             Client::Claude => "A",
         };
-        let label = name.as_deref().unwrap_or(&key.id.0);
         let total = format::token_count(*tokens);
         let sess_pct = format::percentage(*tokens, row.tokens.total_tokens);
         let number_width = total.len().max(6);
@@ -532,7 +532,10 @@ fn model_detail_lines(
         lines.push(Line::from(vec![
             Span::styled(tag, theme.muted_text()),
             Span::raw(" "),
-            Span::styled(padded_name(label, avail), theme.primary_text()),
+            Span::styled(
+                padded_name(&format::session_label_at_width(session, avail), avail),
+                theme.primary_text(),
+            ),
             Span::raw(" "),
             Span::styled(format!("{total:>number_width$}"), theme.number()),
             Span::styled(format!(" {sess_pct:>5}"), theme.percentage()),
@@ -668,6 +671,35 @@ fn push_components(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn top_sessions_keep_local_time_when_the_project_name_is_truncated() {
+        let mut snapshot = crate::ui::app::daily_test_snapshot([true; 3]);
+        let session = &mut snapshot.sessions[0];
+        session.workspace = Some("/work/long-project-directory".into());
+        let time = session
+            .started_at
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%H:%M")
+            .to_string();
+        let mut app = App::new(snapshot);
+        app.switch_tab(crate::ui::app::ViewTab::Models);
+        let lines = model_detail_lines(
+            &app,
+            &app.model_rows[0],
+            app.filtered_total_tokens(),
+            &Theme::default(),
+            36,
+            false,
+        );
+        let pos = lines
+            .iter()
+            .position(|line| line.to_string() == "Top Sessions")
+            .unwrap();
+        let label = lines[pos + 1].to_string();
+        assert!(label.contains("long") && label.contains(&time), "{label}");
+    }
+
     #[test]
     fn share_strip_distributes_rounding_and_leaves_unmatched_usage_empty() {
         let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));

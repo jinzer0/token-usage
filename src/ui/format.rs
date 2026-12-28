@@ -1,6 +1,51 @@
+use crate::aggregate::SessionStats;
+pub(super) use crate::format::single_line;
 use chrono::{DateTime, Local, Utc};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+pub fn project_name(row: &SessionStats) -> Option<String> {
+    let path = row
+        .workspace
+        .as_deref()?
+        .trim()
+        .trim_end_matches(['/', '\\']);
+    let name = single_line(path.rsplit(['/', '\\']).next()?);
+    if matches!(name.as_str(), "" | "." | "..") || (name.len() == 2 && name.ends_with(':')) {
+        return None;
+    }
+    Some(name)
+}
+
+pub fn session_label(row: &SessionStats) -> String {
+    session_label_at_width(row, usize::MAX)
+}
+
+pub fn session_label_at_width(row: &SessionStats, width: usize) -> String {
+    let id = row.key.id.0.trim();
+    if let Some(name) = row.name.as_deref().map(single_line)
+        && !name.is_empty()
+        && name != id
+    {
+        return truncate_ellipsis(&name, width);
+    }
+    if let (Some(project), Some(started)) = (project_name(row), row.started_at) {
+        let local = started.with_timezone(&Local);
+        // Keep the time visible even when several rows share a long project name.
+        let suffix = if width >= 18 {
+            local.format(" · %m/%d %H:%M").to_string()
+        } else if width >= 16 {
+            local.format(" %m/%d %H:%M").to_string()
+        } else if width >= 10 {
+            local.format(" %H:%M").to_string()
+        } else {
+            String::new()
+        };
+        let project = truncate_ellipsis(&project, width.saturating_sub(display_width(&suffix)));
+        return format!("{project}{suffix}");
+    }
+    truncate_ellipsis(&single_line(id), width.min(9))
+}
 
 pub fn token_count(value: u64) -> String {
     format_compact(value)
@@ -155,6 +200,37 @@ fn shorten_home_with(path: &str, home: Option<&str>) -> String {
 mod tests {
     use super::*;
     use chrono::{Duration, TimeZone};
+
+    #[test]
+    fn session_labels_use_explicit_title_then_local_project_time_then_short_id() {
+        let mut snapshot = crate::ui::app::daily_test_snapshot([true; 3]);
+        let row = &mut snapshot.sessions[0];
+        row.key.id.0 = "12345678-abcd-4321-aaaa-0123456789ab".into();
+        row.workspace = Some(r"C:\work\API Gateway\".into());
+        row.name = Some("  👩‍💻개발\n테스트\t ".into());
+        assert_eq!(session_label(row), "👩‍💻개발 테스트");
+        assert_eq!(session_label_at_width(row, 3), "👩‍💻…");
+        row.name = Some(" \r\n ".into());
+        let local = row.started_at.unwrap().with_timezone(&Local);
+        assert_eq!(
+            session_label(row),
+            format!("API Gateway · {}", local.format("%m/%d %H:%M"))
+        );
+        row.workspace = Some("/work/한국어프로젝트/".into());
+        row.name = Some(row.key.id.0.clone());
+        for width in 0..40 {
+            let label = session_label_at_width(row, width);
+            assert!(display_width(&label) <= width);
+            if width >= 10 {
+                assert!(label.ends_with(&local.format("%H:%M").to_string()));
+            }
+        }
+        row.workspace = Some("/".into());
+        assert_eq!(session_label(row), "12345678…");
+        row.workspace = Some("/work/proj".into());
+        row.started_at = None;
+        assert_eq!(session_label(row), "12345678…");
+    }
 
     #[test]
     fn formats_human_tokens() {

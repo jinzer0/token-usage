@@ -1,5 +1,5 @@
 use crate::ui::{
-    app::{App, PaneFocus, SearchMode},
+    app::{App, PaneFocus, SearchMode, ViewTab},
     format,
     theme::Theme,
 };
@@ -132,7 +132,25 @@ fn render_status(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     let inset = if width >= 80 { 3 } else { 1 };
     let toggle = ("v", if app.breakdown { "summary" } else { "detail" });
     let map = ("t", if app.treemap { "table" } else { "treemap" });
+    let flow_filter = if app.is_claude_workspace() {
+        ("f", "period")
+    } else {
+        ("c", "client")
+    };
     let actions: &[(&str, &str)] = match app.focus {
+        _ if app.tab == ViewTab::Flow && app.flow_focus.is_some() => &[
+            ("j/k", "model"),
+            ("Esc", "clear"),
+            flow_filter,
+            ("n", "days"),
+            ("r", "reload"),
+        ],
+        _ if app.tab == ViewTab::Flow => &[
+            ("j/k", "focus model"),
+            flow_filter,
+            ("n", "days"),
+            ("r", "reload"),
+        ],
         _ if app.tab.is_dashboard() && app.is_claude_workspace() => {
             &[("f", "period"), ("n", "days"), ("r", "reload")]
         }

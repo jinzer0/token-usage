@@ -32,8 +32,8 @@ token-usage --version
 예:
 
 ```bash
-curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.9.1/token-usage-v0.9.1-aarch64-apple-darwin.tar.gz
-tar -xzf token-usage-v0.9.1-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.10.0/token-usage-v0.10.0-aarch64-apple-darwin.tar.gz
+tar -xzf token-usage-v0.10.0-aarch64-apple-darwin.tar.gz
 mkdir -p ~/.local/bin
 mv token-usage ~/.local/bin/
 token-usage --version
@@ -45,7 +45,7 @@ Release에는 `SHA256SUMS`가 포함되며, `install.sh`는 가능한 환경에�
 
 - Codex 로그: 기본 경로 `~/.codex`
   - `sessions/**/*.jsonl` 스캔
-  - `session_index.jsonl`의 세션 이름 반영
+  - `session_index.jsonl`에서 `name`, `thread_name`, `title` 순으로 비어 있지 않은 이름을 찾고 세션별 마지막 유효 이름을 사용합니다.
   - 명시적 서브에이전트 부모 관계를 따라 최상위 부모에 사용량 합산
 - GJC 로그: 기본 경로 `~/.gjc/agent/sessions`
   - `**/*.jsonl` 스캔
@@ -293,11 +293,15 @@ token-usage --tui
 | `5 Overview` | 총 토큰, 세션 수, 사용일 수, 최대 사용일, 날짜 미상 토큰을 요약합니다. 클라이언트별 일일 사용량은 최근 최대 28일의 누적 영역 그래프와 12주 달력에서 볼 수 있습니다. | 80열 × 16행 |
 | `6 Flow` | 클라이언트 → 모델 → 캐시 읽기·신규 입력·출력으로 이어지는 토큰 흐름을 생키 다이어그램으로 표시합니다. | 80열 × 16행 |
 
-Sessions에서 `t`를 누르면 표 대신 세션 트리맵이 표시됩니다. Models에서는 같은 키로 트리맵을 확대하거나 표로 돌아갑니다. 타일 면적은 검색 결과의 토큰 사용량에 비례합니다. 개별 타일을 클릭하면 상세 패널이 바뀝니다. 타일이 많으면 일부는 `Other`로 묶습니다. 전체 항목과 토큰 수가 0인 항목은 표에서 확인할 수 있습니다.
+세션 이름이 없으면 프로젝트 폴더명과 현지 시작 시각을 조합해 `api-gateway · 12/24 14:32`처럼 표시합니다. 둘 중 하나라도 없으면 짧은 세션 ID를 사용합니다. 좁은 화면에서는 시간 위주로 줄여 표시합니다. 전체 ID는 상세 패널을 아래로 스크롤해 확인할 수 있고, 목록에서는 전체 ID로도 검색할 수 있습니다.
+
+Sessions에서 `t`를 누르면 표 대신 세션 트리맵이 표시됩니다. Models에서는 같은 키로 트리맵을 확대하거나 표로 돌아갑니다. 타일 면적은 검색 결과의 토큰 사용량에 비례합니다. 타일과 범례에서 같은 번호가 같은 항목을 가리킵니다. 이름이나 수치가 들어가지 않는 작은 타일은 범례에서 확인하세요. 타일이나 범례를 클릭하면 상세 패널이 바뀝니다. 타일이 많으면 일부는 `Other`로 묶습니다. 전체 항목과 토큰 수가 0인 항목은 표에서 확인할 수 있습니다.
 
 Sessions의 막대 높이와 Models 목록의 히트맵 색은 각각 검색 결과 전체의 최근 7일 중 가장 큰 셀을 기준으로 합니다. Models 상세의 색 농도는 선택한 모델의 일별 최댓값을 기준으로 합니다. 전체 기간에서는 마지막 사용일, 기간 필터가 있으면 오늘이 마지막 칸입니다. 캐시 읽기 비율은 전체 입력 토큰 중 캐시에서 읽은 비중입니다.
 
 Overview와 Flow에는 클라이언트·기간 필터가 적용됩니다. 목록 검색과 날짜 고정은 이 두 화면의 총량에 영향을 주지 않습니다. Flow에서는 작은 모델들을 `Other`로 묶고, 입력과 출력의 합계가 보고된 총량과 다르거나 캐시 읽기가 입력량을 넘는 경우 해당 사용량을 `Unknown`으로 표시합니다.
+
+Flow는 한 글자에 2×4개의 점을 배치하는 점자 문자로 그립니다. 왼쪽 경로는 클라이언트별로, 오른쪽 경로는 모델별로 색을 구분합니다. 사용량이 큰 경로끼리의 교차를 우선 줄이도록 모델 순서를 정합니다. `j/k`, 방향키, 마우스 휠로 모델을 선택하거나 모델 이름을 클릭하면 양쪽 경로가 함께 강조됩니다. `Esc` 또는 같은 모델을 다시 클릭하면 강조를 해제합니다.
 
 터미널의 True Color, 256색, ANSI 색상을 지원합니다. `COLORFGBG`의 마지막 값이 7 또는 15이면 밝은 배경용 색상을 적용합니다. `NO_COLOR=1`에서는 히트맵을 기호로 구분하며 Flow를 표로 표시합니다.
 
@@ -309,7 +313,7 @@ Overview와 Flow에는 클라이언트·기간 필터가 적용됩니다. 목록
 5 / 6          기본 작업 영역의 Overview / Flow 탭
 t              Sessions 또는 Models에서 표와 트리맵 전환
 Tab/Shift-Tab   패널 이동 (←/→도 가능)
-j/k 또는 ↑/↓   현재 패널의 날짜·세션·모델 이동
+j/k 또는 ↑/↓   현재 패널의 날짜·세션·모델 이동, Flow에서 모델 경로 강조
 g / G          현재 패널 맨 위 / 맨 아래 이동 (Home/End, PgUp/PgDn 지원)
 [ / ]          Dates 탭에서 과거·최근 방향으로 사용일 이동
 J/K            상세 패널 스크롤
@@ -334,7 +338,7 @@ Sessions와 Dates에서 검색은 세션 목록만 필터하며 날짜의 전체
 
 ## 개발
 
-TUI는 Ratatui 기반입니다. 탭과 검색·기간 입력에는 `ratcn`, 세션 표에는 `ratatui-widgettable`을 사용합니다. `tui-chart`의 Canvas, StackedAreaChart, CalendarHeatmap, Treemap 레이아웃과 Sankey를 사용합니다. 색상과 강조 규칙은 `src/ui/theme.rs`와 `src/ui/theme/palette.rs`에, 목록의 열 제목·히트맵·스크롤·클릭 위치 계산은 `src/ui/widgets/table.rs`에 모았습니다.
+TUI는 Ratatui 기반입니다. 탭과 검색·기간 입력에는 `ratcn`, 세션 표에는 `ratatui-widgettable`을 사용합니다. `tui-chart`의 Canvas, StackedAreaChart, CalendarHeatmap, Treemap 레이아웃을 사용하고 Flow는 Ratatui의 점자 문자로 그립니다. 색상과 강조 규칙은 `src/ui/theme.rs`와 `src/ui/theme/palette.rs`에, 목록의 열 제목·히트맵·스크롤·클릭 위치 계산은 `src/ui/widgets/table.rs`에 모았습니다.
 
 검증 명령:
 
@@ -363,6 +367,13 @@ cargo test
 
 - `.github/workflows/ci.yml`: PR/main push에서 Linux x86_64와 ARM64 각각 fmt, clippy, test 실행
 - `.github/workflows/release.yml`: `v*` tag push 시 release archive와 `SHA256SUMS` 생성
+
+### 0.10.0 변경 사항
+
+- Flow에 2×4 점자 문자로 그린 생키 다이어그램을 적용했습니다. 클라이언트와 모델을 색으로 구분하고 사용량이 큰 경로의 교차를 줄였습니다. `j/k`, 방향키, 휠 또는 클릭으로 모델의 경로를 강조하고 `Esc`로 해제할 수 있습니다.
+- Sessions와 Models의 트리맵에 번호와 클릭 가능한 범례를 추가했습니다. 타일이 너무 작아도 토큰 수와 점유율을 확인할 수 있습니다.
+- Codex의 `thread_name`을 인식합니다. 세션 이름이 없으면 프로젝트와 현지 시작 시각을 표시하며, 이 정보도 없으면 짧은 ID를 사용합니다. TUI에서 전체 ID는 상세 패널에 표시합니다.
+- 탭과 선택 영역의 채도를 낮추고 좁은 터미널에서 긴 이름과 수치가 잘리는 경우를 줄였습니다.
 
 ### 0.9.1 변경 사항
 

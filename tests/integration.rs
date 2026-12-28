@@ -123,6 +123,29 @@ fn codex_fixture_parses_usage_and_index_name() {
 }
 
 #[test]
+fn codex_thread_name_keeps_rollups_on_one_terminal_line_and_preserves_raw_json() {
+    use token_usage::format::plain;
+    let dir = tempdir().unwrap();
+    let root = rollup_source_fixture(dir.path(), Client::Codex);
+    let name = "UI\r\n review\t작업";
+    let index = serde_json::json!({"id": ROLLUP_ROOT, "thread_name": name}).to_string();
+    fs::write(root.join("session_index.jsonl"), &index).unwrap();
+    let snapshot = aggregate(vec![sources::codex::parse(&root).unwrap()]).unwrap();
+    let session = snapshot
+        .sessions
+        .iter()
+        .find(|s| s.key.id.0 == ROLLUP_ROOT)
+        .unwrap();
+    assert!(plain::summary(&snapshot, false).contains("UI review 작업 "));
+    assert!(plain::detail(session, false).contains("name UI review 작업\n"));
+    assert_eq!(serde_json::to_value(session).unwrap()["name"], name);
+    assert_eq!(
+        fs::read_to_string(root.join("session_index.jsonl")).unwrap(),
+        index
+    );
+}
+
+#[test]
 fn gjc_fixture_deduplicates_and_keeps_parent() {
     let result = sources::gjc::parse(Path::new("tests/fixtures/gjc")).unwrap();
     assert_eq!(result.summary.records_emitted, 1);
