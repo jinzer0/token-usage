@@ -4,7 +4,7 @@
 
 ## Quick Install
 
-Rust toolchain 없이 최신 GitHub Release 바이너리를 설치합니다.
+Linux(glibc)와 macOS에서 Rust toolchain 없이 최신 GitHub Release 바이너리를 설치합니다. 두 OS 모두 x86_64와 ARM64를 지원합니다.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jinzer0/token-usage/main/install.sh | sh
@@ -32,8 +32,8 @@ token-usage --version
 예:
 
 ```bash
-curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.9.0/token-usage-v0.9.0-aarch64-apple-darwin.tar.gz
-tar -xzf token-usage-v0.9.0-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.9.1/token-usage-v0.9.1-aarch64-apple-darwin.tar.gz
+tar -xzf token-usage-v0.9.1-aarch64-apple-darwin.tar.gz
 mkdir -p ~/.local/bin
 mv token-usage ~/.local/bin/
 token-usage --version
@@ -361,8 +361,12 @@ cargo test
 
 ## Release
 
-- `.github/workflows/ci.yml`: PR/main push에서 fmt, clippy, test 실행
+- `.github/workflows/ci.yml`: PR/main push에서 Linux x86_64와 ARM64 각각 fmt, clippy, test 실행
 - `.github/workflows/release.yml`: `v*` tag push 시 release archive와 `SHA256SUMS` 생성
+
+### 0.9.1 변경 사항
+
+- Linux ARM64용 실행 파일을 릴리즈에 추가했습니다. `install.sh`는 `aarch64`와 `arm64`를 자동으로 인식합니다.
 
 ### 0.9.0 변경 사항
 
@@ -415,6 +419,7 @@ cargo test
 
 ```text
 token-usage-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz
+token-usage-vX.Y.Z-aarch64-unknown-linux-gnu.tar.gz
 token-usage-vX.Y.Z-aarch64-apple-darwin.tar.gz
 token-usage-vX.Y.Z-x86_64-apple-darwin.tar.gz
 token-usage-vX.Y.Z-x86_64-pc-windows-msvc.zip
@@ -427,4 +432,3 @@ token-usage-vX.Y.Z-x86_64-pc-windows-msvc.zip
 - 로컬 JSONL 로그와 OpenCode SQLite만 읽습니다. 원격 API나 계정 사용량 페이지는 조회하지 않습니다.
 - 로그 포맷이 바뀐 경우 일부 레코드는 diagnostic warning과 함께 건너뜁니다.
 - Codex cumulative counter는 증가분으로 계산하며, stale/reset으로 보이는 값은 중복 방지를 위해 skip합니다.
-- Linux arm64 release archive는 아직 기본 release matrix에 포함하지 않았습니다.
