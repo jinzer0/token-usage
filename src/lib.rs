@@ -7,3 +7,4 @@ pub mod scan;
 pub mod sources;
 pub mod time;
 pub mod ui;
+pub mod update;

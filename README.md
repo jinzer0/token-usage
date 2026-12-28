@@ -17,11 +17,32 @@ TOKEN_USAGE_INSTALL_DIR=/usr/local/bin \
   sh -c "$(curl -fsSL https://raw.githubusercontent.com/jinzer0/token-usage/main/install.sh)"
 ```
 
-설치 후 확인:
+설치 후 확인 및 업데이트:
 
 ```bash
 token-usage --version
+token-usage update
 ```
+
+## Update
+
+GitHub Releases에서 현재 OS/아키텍처에 맞는 최신 릴리스를 다운로드하고 `SHA256SUMS`를 검증한 뒤 현재 실행 파일을 교체합니다.
+
+```bash
+# 최신 버전으로 업데이트
+token-usage update
+
+# 설치 없이 새 버전 여부만 확인
+token-usage update --check
+
+# 특정 버전으로 설치 (예: v0.9.1 또는 0.9.1)
+token-usage update 0.9.1
+
+# 이미 같은 버전이어도 강제 재설치
+token-usage update --force
+```
+
+GitHub API 요청 제한에 걸리면 `GITHUB_TOKEN`(또는 `GH_TOKEN`) 환경 변수를 설정해 재시도할 수 있습니다.
 
 ## Manual Install
 
@@ -81,6 +102,7 @@ cargo build --release
 
 ```text
 token-usage [OPTIONS] [SESSION]
+token-usage update [OPTIONS] [VERSION]
 ```
 
 ### 주요 옵션
@@ -440,6 +462,6 @@ token-usage-vX.Y.Z-x86_64-pc-windows-msvc.zip
 
 ## 제한 사항
 
-- 로컬 JSONL 로그와 OpenCode SQLite만 읽습니다. 원격 API나 계정 사용량 페이지는 조회하지 않습니다.
+- 토큰 집계는 로컬 JSONL 로그와 OpenCode SQLite만 읽습니다. 원격 API나 계정 사용량 페이지는 조회하지 않습니다(`token-usage update` 실행 시에만 GitHub Releases API를 조회합니다).
 - 로그 포맷이 바뀐 경우 일부 레코드는 diagnostic warning과 함께 건너뜁니다.
 - Codex cumulative counter는 증가분으로 계산하며, stale/reset으로 보이는 값은 중복 방지를 위해 skip합니다.

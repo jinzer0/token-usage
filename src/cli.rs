@@ -9,19 +9,23 @@ use crate::{
     scan::ParseResult,
     sources,
     time::{self, GroupBy},
+    update::{self, UpdateOptions},
 };
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, LocalResult, TimeZone, Utc};
-use clap::{Parser, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{collections::BTreeMap, path::PathBuf, thread};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "token-usage",
     about = "Summarize local Codex, GJC, OpenCode, and isolated Claude token usage",
-    version
+    version,
+    args_conflicts_with_subcommands = true
 )]
 pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
     pub session: Option<String>,
     #[arg(long)]
     pub json: bool,
@@ -49,6 +53,24 @@ pub struct Cli {
     pub group_by: Option<GroupBy>,
 }
 
+#[derive(Debug, Subcommand, Eq, PartialEq)]
+pub enum Command {
+    /// Update token-usage to the latest (or specified) GitHub release
+    Update(UpdateArgs),
+}
+
+#[derive(Debug, Args, Clone, Default, Eq, PartialEq)]
+pub struct UpdateArgs {
+    /// Target release version or tag (e.g. 0.9.1 or v0.9.1)
+    pub version: Option<String>,
+    /// Check whether a newer version is available without installing
+    #[arg(long)]
+    pub check: bool,
+    /// Reinstall even if already running the target version
+    #[arg(long)]
+    pub force: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum ClientFilter {
     All,
@@ -66,6 +88,13 @@ pub struct TuiSnapshots {
 
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(Command::Update(args)) = cli.command {
+        return update::run(&UpdateOptions {
+            version: args.version,
+            check: args.check,
+            force: args.force,
+        });
+    }
     validate(&cli)?;
     if cli.tui {
         let snapshots = build_tui_snapshots(&cli)?;
@@ -484,5 +513,48 @@ mod tests {
         assert!(tui_snaps.claude.sessions.is_empty());
         assert_eq!(tui_snaps.claude.source_counts.errors, 1);
         assert_eq!(tui_snaps.claude.diagnostics[0].code, "ClaudeScanFailed");
+    }
+
+    #[test]
+    fn cli_parses_update_subcommand_and_preserves_session_selectors() {
+        let cli = Cli::try_parse_from(["token-usage", "update"]).unwrap();
+        assert_eq!(cli.command, Some(Command::Update(UpdateArgs::default())));
+        assert_eq!(cli.session, None);
+
+        let cli = Cli::try_parse_from(["token-usage", "update", "--check"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Update(UpdateArgs {
+                version: None,
+                check: true,
+                force: false,
+            }))
+        );
+
+        let cli = Cli::try_parse_from(["token-usage", "update", "v0.9.2", "--force"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Update(UpdateArgs {
+                version: Some("v0.9.2".into()),
+                check: false,
+                force: true,
+            }))
+        );
+
+        // Regular session selectors still work
+        let cli = Cli::try_parse_from(["token-usage", "codex:abc"]).unwrap();
+        assert_eq!(cli.command, None);
+        assert_eq!(cli.session.as_deref(), Some("codex:abc"));
+
+        // Escape hatch for a literal session named "update"
+        let cli = Cli::try_parse_from(["token-usage", "--", "update"]).unwrap();
+        assert_eq!(cli.command, None);
+        assert_eq!(cli.session.as_deref(), Some("update"));
+
+        // Top-level flags conflict with the update subcommand
+        let cli = Cli::try_parse_from(["token-usage", "--client", "codex", "my-session"]).unwrap();
+        assert_eq!(cli.command, None);
+        assert_eq!(cli.client, ClientFilter::Codex);
+        assert_eq!(cli.session.as_deref(), Some("my-session"));
     }
 }
