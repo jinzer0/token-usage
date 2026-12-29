@@ -35,8 +35,8 @@ token-usage update
 # 설치 없이 새 버전 여부만 확인
 token-usage update --check
 
-# 특정 버전으로 설치 (예: v0.9.1 또는 0.9.1)
-token-usage update 0.9.1
+# 특정 버전으로 설치 (예: v0.11.0 또는 0.11.0)
+token-usage update 0.11.0
 
 # 이미 같은 버전이어도 강제 재설치
 token-usage update --force
@@ -53,8 +53,8 @@ GitHub API 요청 제한에 걸리면 `GITHUB_TOKEN`(또는 `GH_TOKEN`) 환경 �
 예:
 
 ```bash
-curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.10.0/token-usage-v0.10.0-aarch64-apple-darwin.tar.gz
-tar -xzf token-usage-v0.10.0-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.11.0/token-usage-v0.11.0-aarch64-apple-darwin.tar.gz
+tar -xzf token-usage-v0.11.0-aarch64-apple-darwin.tar.gz
 mkdir -p ~/.local/bin
 mv token-usage ~/.local/bin/
 token-usage --version
@@ -389,6 +389,11 @@ cargo test
 
 - `.github/workflows/ci.yml`: PR/main push에서 Linux x86_64와 ARM64 각각 fmt, clippy, test 실행
 - `.github/workflows/release.yml`: `v*` tag push 시 release archive와 `SHA256SUMS` 생성
+
+### 0.11.0 변경 사항
+
+- `token-usage update` 셀프 업데이트 서브커맨드를 추가했습니다. GitHub Releases에서 현재 OS·아키텍처용 릴리스를 다운로드하고 `SHA256SUMS` 체크섬을 검증한 뒤 현재 실행 파일을 원자적으로 교체합니다.
+- `--check`(새 버전 확인만 수행), `--force`(동일 버전 강제 재설치), `[VERSION]`(특정 태그/버전 설치) 옵션과 `GITHUB_TOKEN`/`GH_TOKEN` 인증을 지원합니다.
 
 ### 0.10.0 변경 사항
 
