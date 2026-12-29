@@ -16,6 +16,7 @@ use ratatui::{
 };
 use std::collections::BTreeMap;
 mod chart;
+mod metrics;
 
 const CLIENTS: [&str; 4] = ["Codex", "GJC", "OpenCode", "Claude"];
 const KINDS: [&str; 4] = ["Cache read", "New input", "Output", "Unknown"];
@@ -24,6 +25,10 @@ const KINDS: [&str; 4] = ["Cache read", "New input", "Output", "Unknown"];
 struct Mix {
     clients: [u64; 4],
     kinds: [u64; 4],
+    uncached: u64,
+    writes: u64,
+    reasoning: u64,
+    partial_reasoning: bool,
 }
 
 impl Mix {
@@ -32,6 +37,10 @@ impl Mix {
     }
 
     fn merge(&mut self, other: &Mix) {
+        self.uncached = self.uncached.saturating_add(other.uncached);
+        self.writes = self.writes.saturating_add(other.writes);
+        self.reasoning = self.reasoning.saturating_add(other.reasoning);
+        self.partial_reasoning |= other.partial_reasoning;
         for i in 0..4 {
             self.clients[i] = self.clients[i].saturating_add(other.clients[i]);
             self.kinds[i] = self.kinds[i].saturating_add(other.kinds[i]);
@@ -51,6 +60,10 @@ impl Mix {
         row.kinds = if t.cache_read <= t.input_total
             && t.input_total.checked_add(t.output_total) == Some(t.total_tokens)
         {
+            row.uncached = t.input_uncached;
+            row.writes = t.cache_write;
+            row.reasoning = t.reasoning_known;
+            row.partial_reasoning = t.reasoning_has_unknown;
             [
                 t.cache_read,
                 t.input_total - t.cache_read,
@@ -78,6 +91,7 @@ impl Mix {
 struct Flow {
     models: Vec<(String, Mix)>,
     sum: Mix,
+    plot_height: u16,
 }
 
 impl Flow {
@@ -134,14 +148,24 @@ impl Flow {
         for (_, model) in &models {
             sum.merge(model);
         }
-        // Each terminal row contains four Braille dots. Group sub-dot
-        // models before their minimum heights push later labels offscreen.
+        // Group for the full chart first. A supplementary table must never
+        // hide a previously visible model as the terminal grows.
         let capacity = if height >= 16 { 6 } else { 4 };
-        let gaps = (models.len().min(capacity).saturating_sub(1) as u16) * gap(height);
-        let pixels = 4 * u128::from(height.saturating_sub(gaps).max(1));
-        let visible = models
-            .partition_point(|(_, m)| u128::from(m.total()) * pixels >= u128::from(sum.total()));
-        let limit = (visible + 1).clamp(2, capacity);
+        let gaps = models.len().min(capacity).saturating_sub(1) as u16;
+        let limit_for = |rows: u16| {
+            let pixels = 4 * u128::from(rows.saturating_sub(gaps).max(1));
+            let visible = models.partition_point(|(_, m)| {
+                u128::from(m.total()) * pixels >= u128::from(sum.total())
+            });
+            (visible + 1).clamp(2, capacity).min(models.len())
+        };
+        let limit = limit_for(height);
+        let reduced = height.saturating_sub(limit as u16 + 2);
+        let plot_height = if reduced >= 16 && limit_for(reduced) >= limit {
+            reduced
+        } else {
+            height
+        };
         if models.len() > limit {
             let mut other = Mix::default();
             for (_, m) in models.drain(limit - 1..) {
@@ -149,7 +173,11 @@ impl Flow {
             }
             models.push(("Other".into(), other));
         }
-        let mut flow = Self { models, sum };
+        let mut flow = Self {
+            models,
+            sum,
+            plot_height,
+        };
         flow.order_models();
         flow
     }
@@ -197,14 +225,9 @@ impl Flow {
     }
 }
 
-fn gap(height: u16) -> u16 {
-    // Six labels require one row apiece. Keep at least another six rows
-    // for proportional sizing before spending ten rows on double gaps.
-    if height >= 22 { 2 } else { 1 }
-}
-
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
     app.flow_nodes.clear();
+    app.flow_comparison = None;
     draw(frame, area, app, theme);
     if !app
         .flow_nodes
@@ -251,9 +274,25 @@ fn draw(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
         return;
     };
     let width = area.width as usize;
+    let focused = flow
+        .models
+        .iter()
+        .find(|(name, _)| Some(name) == app.flow_focus.as_ref());
+    let mix = focused.map_or(&flow.sum, |(_, m)| m);
+    if body.height > 0 && width >= 64 {
+        let summary = Rect::new(area.x, footer.y - 1, area.width, 1);
+        metrics::summary(
+            frame,
+            summary,
+            focused.map(|(name, _)| name.as_str()),
+            mix,
+            total,
+            theme,
+        );
+    }
     let legend = |exact: bool| {
         let mut line = Line::default();
-        for (i, value) in flow.sum.kinds.into_iter().enumerate() {
+        for (i, value) in mix.kinds.into_iter().enumerate() {
             if i == 3 && value == 0 {
                 continue;
             }
@@ -280,7 +319,7 @@ fn draw(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
     }
     if line.width() > width {
         let mut short = Line::default();
-        for (i, n) in flow.sum.kinds.into_iter().enumerate() {
+        for (i, n) in mix.kinds.into_iter().enumerate() {
             if n > 0 {
                 short.push_span(Span::styled(
                     format!(" {} {} ", KINDS[i], compact(n)),
@@ -292,10 +331,24 @@ fn draw(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
     }
     frame.render_widget(line.centered(), footer);
 
+    let mut plot = body;
     if theme.monochrome || body.width < 76 || body.height < 9 {
-        render_table(frame, body, &flow, theme, app);
+        plot.height = body.height.min(flow.models.len() as u16 + 1);
+        render_table(frame, plot, &flow, theme, app);
     } else {
-        chart::render(frame, body, &flow, theme, app);
+        plot.height = flow.plot_height;
+        chart::render(frame, plot, &flow, theme, app);
+    }
+    let rows = flow.models.len() as u16 + 1;
+    if width >= 76 && body.height > plot.height + rows {
+        let comparison = Rect::new(body.x, plot.bottom() + 1, body.width, rows);
+        app.flow_comparison = Some(Rect::new(
+            comparison.x,
+            comparison.y + 1,
+            comparison.width,
+            rows - 1,
+        ));
+        metrics::comparison(frame, comparison, &flow, theme, app.flow_focus.as_deref());
     }
 }
 
@@ -368,6 +421,7 @@ mod tests {
         let tokens = TokenStats {
             total_tokens: count,
             input_total: count - count / 5,
+            input_uncached: count - count / 5 - count / 2 - count / 10,
             output_total: count / 5,
             cache_read: count / 2,
             cache_write: count / 10,
@@ -437,6 +491,78 @@ mod tests {
         assert_eq!(Flow::collect(&app, 9).sum.total(), 200);
         app.client_filter = ClientScope::Gjc;
         assert!(screen(&mut app, 80, 13, false).contains("No tokens"));
+    }
+
+    #[test]
+    fn focused_path_metrics_follow_daily_data_and_keep_writes_separate() {
+        let mut row = session(Client::Codex, "alpha", 200, true);
+        row.daily[0].models[0].tokens.reasoning_has_unknown = true;
+        let mut app = app(vec![
+            row,
+            session(Client::Gjc, "alpha", 900, false),
+            session(Client::Claude, "beta", 300, true),
+        ]);
+        app.period_filter = PeriodFilter::Today;
+        app.flow_focus = Some("alpha".into());
+        for mono in [false, true] {
+            let text = screen(&mut app, 120, 37, mono);
+            let summary = text.lines().rev().nth(1).unwrap();
+            assert!(
+                summary.contains("Codex → alpha") && summary.contains("40.00% share"),
+                "{text}"
+            );
+            assert!(
+                summary.contains("40 uncached") && summary.contains("20+ reasoning"),
+                "{text}"
+            );
+            let legend = text.lines().last().unwrap();
+            assert!(
+                legend.contains("Cache read 100")
+                    && legend.contains("New input 60")
+                    && legend.contains("Output 40"),
+                "{text}"
+            );
+            let row = text.lines().find(|s| s.contains("› alpha")).unwrap();
+            assert_eq!(
+                row.split_whitespace().collect::<Vec<_>>(),
+                ["›", "alpha", "40.00%", "62%", "40", "20", "40", "20+"]
+            );
+            assert_eq!(app.flow_nodes.len(), 2);
+        }
+    }
+
+    #[test]
+    fn comparison_leaves_six_chart_nodes_visible_at_its_breakpoint() {
+        let mut app = app((0..6)
+            .map(|i| session(Client::Claude, &format!("model-{i}"), 100, true))
+            .collect());
+        for h in [27, 28] {
+            let text = screen(&mut app, 80, h, false);
+            assert_eq!(text.contains("Read rate"), h == 28);
+            assert!(text.contains("All paths") && text.contains('⣿'));
+            assert_eq!(app.flow_nodes.len(), 6);
+            if h == 28 {
+                let header = text.lines().position(|l| l.contains("Read rate")).unwrap();
+                assert!(
+                    app.flow_nodes
+                        .iter()
+                        .all(|(_, node)| node.bottom() as usize <= header)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn adding_comparison_does_not_hide_thin_flows() {
+        let mut app = app([90, 2, 2, 2, 2, 2]
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| session(Client::Claude, &format!("model-{i}"), n, true))
+            .collect());
+        for h in 25..=34 {
+            screen(&mut app, 80, h, false);
+            assert_eq!(app.flow_nodes.len(), 6, "height {h}");
+        }
     }
 
     #[test]
@@ -583,7 +709,7 @@ mod tests {
         ] {
             let mut selected = false;
             let mut dimmed = false;
-            for y in 2..22 {
+            for y in a.top()..b.bottom() {
                 let cell = &buf[(x, y)];
                 let ch = cell.symbol().chars().next().unwrap();
                 if ch == ' ' {

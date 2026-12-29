@@ -3,7 +3,6 @@ use crate::ui::{
     format,
     theme::Theme,
 };
-mod display;
 
 use chrono::{Datelike, Days, NaiveDate};
 use ratatui::{
@@ -140,8 +139,7 @@ fn tab_rects(area: Rect) -> impl Iterator<Item = (TabTarget, Rect)> {
 }
 
 fn tab_rows(area: Rect) -> (u16, u16) {
-    let top = area.y + u16::from(area.height >= 4);
-    (top, top + if area.height >= 3 { 2 } else { 1 })
+    (area.y, area.y + 1)
 }
 
 pub(in crate::ui) fn tab_at(area: Rect, position: Position, in_claude: bool) -> Option<TabTarget> {
@@ -262,14 +260,10 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
         );
     }
 
-    if area.height >= 8 {
-        render_totals(frame, area, app, theme);
-    } else {
-        frame.render_widget(
-            Line::from(summary_line(area, app, theme)).style(theme.band()),
-            row(sub),
-        );
-    }
+    frame.render_widget(
+        Line::from(summary_line(area, app, theme)).style(theme.band()),
+        row(sub),
+    );
 }
 
 fn period_caption(app: &App) -> String {
@@ -327,65 +321,6 @@ fn suffix(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
 }
 
-fn render_totals(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
-    let (sessions, tokens) = totals(app);
-    let text = format::token_count(tokens);
-    let left = Rect::new(area.x + 3, area.y + 3, area.width / 2 - 5, 5);
-    let row = |dy| Rect::new(left.x, left.y + dy, left.width, 1);
-    if let Some(digits) = display::digits(&text, left.width.into(), theme) {
-        frame.render_widget(
-            digits,
-            Rect {
-                height: 3,
-                ..row(1)
-            },
-        );
-    } else {
-        frame.render_widget(Line::styled(text, theme.title()), row(2));
-    }
-    let period = app.period_filter.label();
-    let scope = if !app.is_claude_workspace() && app.client_filter != ClientScope::All {
-        format!("{} · {period}", app.client_filter.label())
-    } else {
-        period.into_owned()
-    };
-    let mut label = format!("Tokens · {scope}");
-    let models = app.model_rows.len();
-    let metrics = format!(
-        "{sessions} session{}  ·  {models} model{}",
-        suffix(sessions),
-        suffix(models)
-    );
-    if app.is_claude_workspace() {
-        let subviews = Line::from(navigation_line(area, true, app, theme));
-        let subrow = Rect::new(area.x, left.y, left.width + 3, 1);
-        if subviews.width() + 2 + format::display_width(&label) > usize::from(subrow.width) {
-            label = scope;
-        }
-        if subviews.width() + 2 + format::display_width(&label) <= usize::from(subrow.width) {
-            frame.render_widget(Line::styled(label, theme.header()).right_aligned(), row(0));
-        }
-        frame.render_widget(subviews, subrow);
-    } else {
-        frame.render_widget(Line::styled(label, theme.header()), row(0));
-    }
-    let mut metrics_area = row(4);
-    if let Some(message) = diagnostic(app, theme) {
-        metrics_area.width = metrics_area
-            .width
-            .saturating_sub(message.width() as u16 + 2);
-        frame.render_widget(Line::from(message).right_aligned(), row(4));
-    }
-    frame.render_widget(Line::styled(metrics, theme.muted_text()), metrics_area);
-    let start = area.x + area.width / 2 + 1;
-    render_trend(
-        frame,
-        Rect::new(start, left.y, area.right() - 3 - start, 5),
-        app,
-        theme,
-    );
-}
-
 fn recent_values(app: &App, days: &[NaiveDate]) -> Vec<u64> {
     days.iter()
         .map(|day| {
@@ -395,70 +330,6 @@ fn recent_values(app: &App, days: &[NaiveDate]) -> Vec<u64> {
                 .unwrap_or_default()
         })
         .collect()
-}
-
-fn render_trend(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
-    let days = app.recent_days();
-    let Some(&end) = days.last() else {
-        return;
-    };
-    let values = recent_values(app, &days);
-    let last = values.len() - 1;
-    let now = values[last];
-    let label = if end == app.trend_today {
-        "Today".to_string()
-    } else {
-        end.format("%b %d").to_string()
-    };
-    let amount = format::token_count(now);
-    let mut delta = String::new();
-    if last > 0 {
-        let before = values[last - 1];
-        let day = days[last - 1].format("%a");
-        if before == 0 {
-            delta = format!("0 on {day}");
-        } else {
-            let sign = if now < before {
-                "−"
-            } else if now > before {
-                "+"
-            } else {
-                ""
-            };
-            let pct = format::percentage(now.abs_diff(before), before);
-            delta = format!("{sign}{pct} vs {day}");
-            if format::display_width(&delta) > 16 {
-                delta = format!("{} on {day}", format::token_count(before));
-            }
-        }
-    }
-    let row = |dy| Rect::new(area.x, area.y + dy, area.width, 1);
-    frame.render_widget(Line::styled(label, theme.muted_text()), row(0));
-    frame.render_widget(
-        Line::styled(amount, theme.key_hint()).right_aligned(),
-        row(0),
-    );
-    if last == 0 {
-        return;
-    }
-    super::charts::trend(
-        frame,
-        Rect {
-            height: 3,
-            ..row(1)
-        },
-        &values,
-        theme,
-    );
-    frame.render_widget(
-        Line::styled(days[0].format("%b %d").to_string(), theme.muted_text()),
-        row(4),
-    );
-    frame.render_widget(Line::styled(delta, theme.header()).centered(), row(4));
-    frame.render_widget(
-        Line::styled(end.format("%d").to_string(), theme.muted_text()).right_aligned(),
-        row(4),
-    );
 }
 
 fn summary_line(area: Rect, app: &App, theme: &Theme) -> Vec<Span<'static>> {
@@ -608,48 +479,35 @@ mod tests {
     }
 
     #[test]
-    fn spacious_summary_uses_calendar_days_and_distinguishes_historical_data() {
+    fn two_rows_keep_calendar_trend_and_scope() {
         let mut app = App::new(daily_test_snapshot([true; 3]));
         let end = app.trend_points.last().unwrap().day;
         app.trend_today = end.succ_opt().unwrap();
-        assert_eq!(
-            recent_values(&app, &app.recent_days()),
-            [0, 0, 0, 0, 0, 100, 300]
-        );
-        let lines = rows(&app, 112, 8);
-        assert!(lines[1].contains("▂▅▇  token-usage"));
-        assert!(lines[1].contains("1 Sessions"));
-        assert!(lines[4].contains(" ▄█ ") && lines[3].contains("Tokens · All"));
-        assert!(lines[3].contains(&end.format("%b %d").to_string()));
-        assert!(lines[3].contains("300"));
-        assert!(lines[7].contains("1 session  ·  3 models"));
-        assert!(lines[7].contains("+200% vs"));
-        assert!(
-            lines[5]
-                .chars()
-                .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
-        );
-        app.trend_today = end;
-        assert!(rows(&app, 100, 8)[3].contains("Today"));
+        let series = recent_values(&app, &app.recent_days());
+        assert_eq!(series, [0, 0, 0, 0, 0, 100, 300]);
+        let lines = rows(&app, 112, 2);
+        assert!(lines[0].contains("▂▅▇  token-usage") && lines[0].contains("1 Sessions"));
+        assert!(lines[1].contains("1 session") && lines[1].contains("3 models"));
+        assert!(lines[1].contains(&super::super::charts::spark(&series)));
     }
 
     #[test]
-    fn spacious_summary_falls_back_for_extreme_totals() {
+    fn summary_fits_extreme_totals() {
         let mut app = App::new(daily_test_snapshot([true; 3]));
         app.snapshot.totals.total_tokens = u64::MAX;
         app.snapshot.source_counts.warnings = 2;
-        let lines = rows(&app, 100, 8);
-        assert!(lines[5].contains(&format::token_count(u64::MAX)));
-        assert!(lines[7].contains("2 warnings"));
-        assert!(lines[7].contains("3 models"));
+        let lines = rows(&app, 100, 2);
+        assert!(lines[1].contains(&format::token_count(u64::MAX)));
+        assert!(lines[1].contains("2 warnings"));
+        assert!(lines[1].contains("3 models"));
     }
 
     #[test]
-    fn active_tab_padding_and_counter_suffix_are_accented() {
+    fn active_tab_padding_is_accented() {
         let mut app = App::new(daily_test_snapshot([true; 3]));
         app.snapshot.totals.total_tokens = 12_000;
         let theme = Theme::default();
-        let mut terminal = Terminal::new(TestBackend::new(100, 9)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(100, 2)).unwrap();
         terminal
             .draw(|frame| render(frame, frame.area(), &app, &theme))
             .unwrap();
@@ -657,15 +515,13 @@ mod tests {
         let (target, rect) = tab_rects(buf.area).next().unwrap();
         assert!(matches!(target, Main(Sessions)));
         for x in rect.x..rect.right() {
-            assert_eq!(Some(buf[(x, 1)].bg), theme.tab_active().bg);
+            assert_eq!(Some(buf[(x, 0)].bg), theme.tab_active().bg);
             assert!(matches!(
-                tab_at(buf.area, Position::new(x, 1), false),
+                tab_at(buf.area, Position::new(x, 0), false),
                 Some(Main(Sessions))
             ));
         }
-        assert!(tab_at(buf.area, Position::new(rect.right(), 1), false).is_none());
-        assert_eq!(Some(buf[(5, 4)].fg), theme.primary_text().fg);
-        assert_eq!(Some(buf[(15, 4)].fg), theme.bar_full().fg);
+        assert!(tab_at(buf.area, Position::new(rect.right(), 0), false).is_none());
     }
 
     #[test]

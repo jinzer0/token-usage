@@ -4,7 +4,7 @@ use super::{
     widgets::{
         date_list,
         header::{self, TabTarget},
-        table, treemap,
+        models_view, table, treemap,
     },
 };
 use anyhow::Result;
@@ -93,7 +93,10 @@ where
         KeyCode::Char('4') => app.open_claude_tab(),
         KeyCode::Char('5') => app.switch_main_tab(ViewTab::Overview),
         KeyCode::Char('6') => app.switch_main_tab(ViewTab::Flow),
-        KeyCode::Char('t') if matches!(app.tab, ViewTab::Sessions | ViewTab::Models) => {
+        KeyCode::Char('t')
+            if !app.show_claude_guide()
+                && matches!(app.tab, ViewTab::Sessions | ViewTab::Models) =>
+        {
             app.treemap = !app.treemap;
             app.focus = if app.tab == ViewTab::Models {
                 PaneFocus::Models
@@ -109,6 +112,7 @@ where
         KeyCode::Char('F') | KeyCode::Char('n') => app.start_period_input(),
         KeyCode::Char('?') => app.help_visible = true,
         KeyCode::Char('r') => on_reload(app),
+        _ if app.show_claude_guide() => {}
         _ if app.tab == ViewTab::Flow => match key.code {
             KeyCode::Down | KeyCode::Right | KeyCode::Char('j') => app.move_flow(1),
             KeyCode::Up | KeyCode::Left | KeyCode::Char('k') => app.move_flow(-1),
@@ -149,12 +153,15 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent, area: Rect) -> bool {
     if app.help_visible || app.period_input.editing || app.search.mode == SearchMode::Editing {
         return false;
     }
-    let l = layout::calculate(area, app.tab);
+    let l = layout::for_app(area, app);
     if l.mode == layout::LayoutMode::TooSmall {
         return false;
     }
     let col = mouse.column;
     let row = mouse.row;
+    if app.show_claude_guide() && !contains(l.header, col, row) {
+        return false;
+    }
     match mouse.kind {
         MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
             app.footer_notice = None;
@@ -163,7 +170,9 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent, area: Rect) -> bool {
             } else {
                 -1
             };
-            if l.dates.is_some_and(|r| contains(r, col, row)) {
+            if l.dates.is_some_and(|r| contains(r, col, row))
+                || l.comparison.is_some_and(|r| contains(r, col, row))
+            {
                 app.move_date(delta);
             } else if l.sessions.is_some_and(|r| contains(r, col, row)) {
                 app.move_selection(delta);
@@ -196,10 +205,15 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent, area: Rect) -> bool {
                     .flow_nodes
                     .iter()
                     .find(|(_, rect)| rect.contains(position))
+                    .or_else(|| {
+                        let rows = app.flow_comparison.filter(|rect| rect.contains(position))?;
+                        app.flow_nodes.get(usize::from(row - rows.y))
+                    })
                 {
                     app.flow_focus = (app.flow_focus.as_ref() != Some(name)).then(|| name.clone());
                 }
             } else if let Some(chart) = l.chart
+                && !l.adaptive_models
                 && !app.treemap
                 && chart.contains(position)
             {
@@ -209,6 +223,13 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent, area: Rect) -> bool {
                 {
                     app.focus = PaneFocus::Models;
                     app.select_model_at(pos);
+                }
+            } else if let Some(r) = l.comparison
+                && r.contains(position)
+            {
+                app.focus = PaneFocus::Dates;
+                if let Some(pos) = date_list::comparison_at(app, r, row) {
+                    app.select_date_at(pos);
                 }
             } else if let Some(r) = l.dates
                 && contains(r, col, row)
@@ -236,7 +257,12 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent, area: Rect) -> bool {
                 let pos = if app.treemap {
                     treemap::at(app, treemap::expanded_area(r), position)
                 } else {
-                    table::row_at(r, row).map(|offset| app.model_list_state.offset() + offset)
+                    let offset = if l.adaptive_models {
+                        models_view::row_at(r, app.model_rows.len(), row)
+                    } else {
+                        table::row_at(r, row)
+                    };
+                    offset.map(|offset| app.model_list_state.offset() + offset)
                 };
                 if let Some(pos) = pos {
                     app.select_model_at(pos);
@@ -304,6 +330,47 @@ mod tests {
     }
 
     #[test]
+    fn comparison_and_chart_hitboxes_follow_resizes() {
+        let mut app = App::new(daily_test_snapshot([true; 3]));
+        app.switch_main_tab(ViewTab::Dates);
+        let large = Rect::new(0, 0, 160, 34);
+        let small = Rect::new(0, 0, 80, 16);
+        let panel = layout::for_app(large, &app).comparison.unwrap();
+        click_at_size(&mut app, 160, 34, panel.y + 3, "03/10");
+        assert_eq!(app.selected_date_position(), Some(1));
+        assert_eq!(app.focus, PaneFocus::Dates);
+        assert!(layout::for_app(small, &app).comparison.is_none());
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: panel.x + 4,
+            row: panel.y + 3,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(handle_mouse(&mut app, wheel, large));
+        assert_eq!(app.selected_date_position(), Some(2));
+        app.switch_main_tab(ViewTab::Models);
+        app.select_model_at(1);
+        let chart = layout::for_app(large, &app).chart.unwrap();
+        assert!(!layout::for_app(small, &app).adaptive_models);
+        for point in [
+            Position::new(chart.right() - 4, chart.y + 3),
+            Position::new(chart.x + 1, chart.bottom() - 1),
+        ] {
+            handle_mouse(
+                &mut app,
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: point.x,
+                    row: point.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+                large,
+            );
+            assert_eq!(app.selected_model_position(), Some(1));
+        }
+    }
+
+    #[test]
     fn flow_focus_follows_rendered_order_and_stays_in_its_workspace() {
         let snapshot = daily_test_snapshot([true; 3]);
         let mut app = App::with_snapshots(snapshot.clone(), snapshot, None, false);
@@ -318,6 +385,17 @@ mod tests {
         let area = draw(&mut app);
         assert_eq!(app.flow_nodes.len(), 3);
         let (first, rect) = app.flow_nodes[0].clone();
+        let comparison = app.flow_comparison.unwrap();
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: comparison.x + 2,
+            row: comparison.y + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(handle_mouse(&mut app, click, area));
+        assert_eq!(app.flow_focus.as_ref(), Some(&app.flow_nodes[1].0));
+        assert!(handle_mouse(&mut app, click, area));
+        assert!(app.flow_focus.is_none());
         let second = app.flow_nodes[1].0.clone();
         let mut mouse = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -372,9 +450,9 @@ mod tests {
         press(&mut app, '6');
         assert_eq!(app.tab, ViewTab::Flow);
         for width in [80, 96, 100, 112, 140] {
-            click_at_size(&mut app, width, 24, 1, "5 Overview");
+            click_at_size(&mut app, width, 24, 0, "5 Overview");
             assert_eq!(app.tab, ViewTab::Overview);
-            click_at_size(&mut app, width, 24, 1, "6 Flow");
+            click_at_size(&mut app, width, 24, 0, "6 Flow");
             assert_eq!(app.tab, ViewTab::Flow);
         }
         for tab in [
@@ -390,10 +468,10 @@ mod tests {
             assert_eq!(app.tab, tab);
             assert!(!app.treemap);
         }
-        click_at_size(&mut app, 112, 24, 3, "Overview");
+        click_at_size(&mut app, 112, 24, 1, "Overview");
         assert!(app.is_claude_workspace());
         assert_eq!(app.tab, ViewTab::Overview);
-        click_at_size(&mut app, 112, 24, 3, "Flow");
+        click_at_size(&mut app, 112, 24, 1, "Flow");
         assert_eq!(app.tab, ViewTab::Flow);
         press(&mut app, '1');
         assert!(!app.is_claude_workspace());
@@ -406,8 +484,8 @@ mod tests {
     fn clicking_treemap_tiles_selects_the_corresponding_model() {
         let mut app = App::new(daily_test_snapshot([true; 3]));
         app.switch_tab(ViewTab::Models);
-        let area = Rect::new(0, 0, 120, 28);
-        let l = layout::calculate(area, app.tab);
+        let area = Rect::new(0, 0, 104, 28);
+        let l = layout::for_app(area, &app);
         for expanded in [false, true] {
             app.treemap = expanded;
             app.select_model_at(0);
@@ -491,16 +569,16 @@ mod tests {
         click_rendered_label(&mut app, 80, 9, "daily-se…");
         assert_eq!(app.focus, PaneFocus::Sessions);
         click_rendered_label(&mut app, 80, 0, "3 Models");
-        click_at_size(&mut app, 120, 26, 13, "day-new");
+        click_at_size(&mut app, 120, 26, 7, "day-new");
         assert_eq!(app.selected_model.as_deref(), Some("day-new"));
-        click_at_size(&mut app, 120, 26, 1, "4 Claude");
+        click_at_size(&mut app, 120, 26, 0, "4 Claude");
         assert!(app.is_claude_workspace());
         app.switch_claude_subview(ViewTab::Models);
-        click_at_size(&mut app, 120, 26, 3, "Dates");
+        click_at_size(&mut app, 120, 26, 1, "Dates");
         assert_eq!(app.tab, ViewTab::Dates);
         assert!(app.is_claude_workspace());
         app.switch_claude_subview(ViewTab::Models);
-        click_at_size(&mut app, 120, 26, 1, "1 Sessions");
+        click_at_size(&mut app, 120, 26, 0, "1 Sessions");
         assert_eq!(app.tab, ViewTab::Sessions);
         assert!(!app.is_claude_workspace());
     }
@@ -683,7 +761,7 @@ mod tests {
         assert_eq!(app.period_filter, PeriodFilter::All);
 
         let area = Rect::new(0, 0, 120, 30);
-        click_at_size(&mut app, 120, 30, 1, "3 Models");
+        click_at_size(&mut app, 120, 30, 0, "3 Models");
         assert_eq!(app.tab, ViewTab::Models);
         assert_eq!(app.focus, PaneFocus::Models);
 

@@ -6,6 +6,7 @@ pub(super) mod header;
 mod help;
 pub(super) mod models_view;
 mod overview;
+mod projects;
 mod session_detail;
 pub(super) mod session_list;
 pub(super) mod table;
@@ -73,9 +74,10 @@ fn render_with_theme(frame: &mut Frame<'_>, app: &mut App, theme: &Theme) {
 fn paint(frame: &mut Frame<'_>, app: &mut App, theme: &Theme) {
     let area = frame.area();
     frame.buffer_mut().set_style(area, theme.surface());
-    let layout = layout::calculate(area, app.tab);
+    let layout = layout::for_app(area, app);
     if layout.mode == layout::LayoutMode::TooSmall {
         app.flow_nodes.clear();
+        app.flow_comparison = None;
         let message = match app.tab {
             ViewTab::Dates => {
                 "Enlarge terminal for Dates\nMinimum: 80x16 or 110x12\n1 Sessions · ? help · q quit"
@@ -97,6 +99,27 @@ fn paint(frame: &mut Frame<'_>, app: &mut App, theme: &Theme) {
         return;
     }
     header::render(frame, layout.header, app, theme);
+    if app.show_claude_guide() {
+        app.flow_nodes.clear();
+        app.flow_comparison = None;
+        app.set_detail_metrics(0, 0);
+        let body = Rect::new(
+            area.x,
+            layout.header.bottom(),
+            area.width,
+            layout.footer.y - layout.header.bottom(),
+        );
+        claude_guide(frame, body, app, theme);
+    } else {
+        paint_panels(frame, layout, app, theme);
+    }
+    footer::render(frame, layout.footer, app, theme);
+    if app.help_visible {
+        help::render(frame, area, app, theme);
+    }
+}
+
+fn paint_panels(frame: &mut Frame<'_>, layout: layout::AppLayout, app: &mut App, theme: &Theme) {
     match app.tab {
         ViewTab::Overview => overview::render(frame, layout.detail, app, theme),
         ViewTab::Flow => flow::render(frame, layout.detail, app, theme),
@@ -112,13 +135,94 @@ fn paint(frame: &mut Frame<'_>, app: &mut App, theme: &Theme) {
                     session_list::render(frame, sessions, app, theme);
                 }
             }
+            if let Some(area) = layout.comparison {
+                date_list::render_comparison(frame, area, app, theme);
+            }
+            if let Some(area) = layout.projects {
+                projects::render(frame, area, app, theme);
+            }
             session_detail::render(frame, layout.detail, app, theme, layout.mode);
         }
     }
-    footer::render(frame, layout.footer, app, theme);
-    if app.help_visible {
-        help::render(frame, area, app, theme);
+}
+
+fn claude_guide(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    use crate::ui::format::{single_line, truncate_ellipsis};
+    let counts = &app.snapshot.source_counts;
+    let width = area.width.saturating_sub(4).min(86);
+    let roots = counts
+        .roots_scanned
+        .iter()
+        .map(|path| ("Scanned", path))
+        .chain(counts.missing_roots.iter().map(|path| ("Missing", path)));
+    let mut lines = vec![
+        Line::styled("Claude Code  ·  No usage sessions", theme.title()),
+        Line::styled(
+            format!(
+                "{} files  ·  {} skipped  ·  {} errors",
+                counts.files_scanned, counts.records_skipped, counts.errors
+            ),
+            theme.muted_text(),
+        ),
+    ];
+    if area.height >= 12 {
+        lines.push(Line::default());
+        lines.push(Line::styled("Local sources", theme.column_header()));
     }
+    for (status, path) in roots.take(usize::from(area.height.saturating_sub(9).clamp(1, 5))) {
+        let path = single_line(&path.to_string_lossy());
+        lines.push(Line::from(vec![
+            Span::styled(format!("{status}  "), theme.header()),
+            Span::styled(
+                truncate_ellipsis(&path, usize::from(width.saturating_sub(9))),
+                theme.primary_text(),
+            ),
+        ]));
+    }
+    let filtered = counts
+        .records_time_filtered
+        .saturating_add(counts.records_missing_timestamp_filtered);
+    if area.height >= 12 {
+        lines.push(Line::default());
+    }
+    if filtered > 0 {
+        lines.push(Line::styled(
+            format!("{filtered} excluded by date"),
+            theme.primary_text(),
+        ));
+        lines.push(Line::styled(
+            "Widen or remove the date filter",
+            theme.muted_text(),
+        ));
+        lines.push(Line::styled("--since / --until / --today", theme.number()));
+    } else {
+        if area.height >= 12 {
+            lines.push(Line::styled(
+                "Check for Claude Code .jsonl logs.",
+                theme.primary_text(),
+            ));
+        }
+        lines.push(Line::styled(
+            "Set CLAUDE_CONFIG_DIR or run",
+            theme.muted_text(),
+        ));
+        lines.push(Line::styled(
+            "token-usage --tui --claude-home DIR",
+            theme.number(),
+        ));
+    }
+    lines.push(Line::styled(
+        "r  Rescan    1  Sessions    ?  Help",
+        theme.key_hint(),
+    ));
+    let top = area.y + area.height.saturating_sub(lines.len() as u16) / 3;
+    let panel = Rect::new(
+        area.x + (area.width - width) / 2,
+        top,
+        width,
+        area.bottom() - top,
+    );
+    frame.render_widget(Paragraph::new(lines), panel);
 }
 
 #[cfg(test)]
@@ -431,6 +535,135 @@ mod tests {
     }
 
     #[test]
+    fn analytics_follow_available_space_and_include_the_entire_filter_peak() {
+        use crate::ui::app::PeriodFilter;
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
+        assert!(screen(&draw(&mut app, 160, 45)).contains("Recent days"));
+        assert!(!screen(&draw(&mut app, 100, 16)).contains("Recent days"));
+        app.switch_main_tab(ViewTab::Overview);
+        assert!(screen(&draw(&mut app, 160, 50)).contains("7 days ending"));
+        app.switch_main_tab(ViewTab::Models);
+        let mut point = app.trend_points.remove(0);
+        point.tokens = 3000;
+        let day = point.day;
+        app.trend_points = vec![point];
+        app.trend_today = day + chrono::Days::new(29);
+        app.period_filter = PeriodFilter::ThirtyDays;
+        let text = screen(&draw(&mut app, 160, 34));
+        assert!(text.contains("30d") && text.contains(&format!("peak {day} 3.0")));
+        assert!(text.contains("period avg 100/d"));
+        app.period_filter = PeriodFilter::CustomDays(90);
+        assert!(screen(&draw(&mut app, 160, 34)).contains(&format!("peak {day} 3.0")));
+    }
+
+    #[test]
+    fn resize_preserves_selection_and_reflows_panels_in_place() {
+        let snapshot = crate::ui::app::daily_test_snapshot([true; 3]);
+        let mut app = App::with_snapshots(snapshot.clone(), snapshot, None, false);
+        let mut terminal = Terminal::new(TestBackend::new(160, 34)).unwrap();
+        for tab in [
+            ViewTab::Sessions,
+            ViewTab::Dates,
+            ViewTab::Models,
+            ViewTab::Overview,
+            ViewTab::Flow,
+        ] {
+            app.switch_main_tab(tab);
+            if tab == ViewTab::Models {
+                app.select_model_at(2);
+            }
+            if tab == ViewTab::Dates {
+                app.select_date_at(1);
+            }
+            let selected = (
+                app.selected_index(),
+                app.selected_date_position(),
+                app.selected_model_position(),
+            );
+            for (w, h) in [
+                (160, 34),
+                (110, 22),
+                (109, 21),
+                (80, 16),
+                (40, 10),
+                (20, 5),
+                (100, 24),
+                (200, 50),
+            ] {
+                terminal.backend_mut().resize(w, h);
+                let area = terminal.draw(|frame| render(frame, &mut app)).unwrap().area;
+                assert_eq!((area.width, area.height), (w, h));
+                let layout = layout::for_app(area, &app);
+                assert_eq!(
+                    (
+                        app.selected_index(),
+                        app.selected_date_position(),
+                        app.selected_model_position()
+                    ),
+                    selected
+                );
+                if w >= 110 && h >= 22 {
+                    match tab {
+                        ViewTab::Sessions => assert_eq!(
+                            layout.sessions.unwrap().bottom(),
+                            layout.projects.unwrap().y
+                        ),
+                        ViewTab::Dates => assert_eq!(
+                            layout.sessions.unwrap().bottom(),
+                            layout.comparison.unwrap().y
+                        ),
+                        ViewTab::Models => {
+                            assert!(layout.adaptive_models);
+                            assert_eq!(layout.models.unwrap().bottom(), layout.chart.unwrap().y);
+                            assert_eq!(layout.chart.unwrap().bottom(), layout.footer.y);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_claude_shows_actual_roots_across_subviews_and_recovers_on_reload() {
+        let main = crate::ui::app::daily_test_snapshot([true; 3]);
+        let mut empty = aggregate(vec![]).unwrap();
+        empty
+            .source_counts
+            .missing_roots
+            .push("/custom/claude/projects".into());
+        let mut app = App::with_snapshots(main.clone(), empty, None, true);
+        for tab in [
+            ViewTab::Sessions,
+            ViewTab::Dates,
+            ViewTab::Models,
+            ViewTab::Overview,
+            ViewTab::Flow,
+        ] {
+            app.switch_claude_subview(tab);
+            let text = screen(&draw(&mut app, 110, 24));
+            for label in [
+                "Missing  /custom/claude/projects",
+                "--claude-home DIR",
+                "r  Rescan",
+            ] {
+                assert!(text.contains(label), "{label} missing on {tab:?}");
+            }
+        }
+        app.switch_claude_subview(ViewTab::Sessions);
+        assert!(screen(&draw(&mut app, 40, 10)).contains("r  Rescan"));
+        app.snapshot.source_counts.records_time_filtered = 20;
+        let guide = screen(&draw(&mut app, 40, 10));
+        assert!(guide.contains("20 excluded by date") && guide.contains("r  Rescan"));
+        assert!(!guide.contains("CLAUDE_CONFIG_DIR"));
+        app.replace_snapshots(crate::cli::TuiSnapshots {
+            main: main.clone(),
+            claude: main,
+        });
+        assert!(!screen(&draw(&mut app, 110, 24)).contains("r  Rescan"));
+    }
+
+    #[test]
     fn monochrome_preserves_active_tab_and_workspace_markers_without_color_commands() {
         use ratatui::style::{Color, Modifier};
         let mut theme = Theme::default();
@@ -458,11 +691,11 @@ mod tests {
                     .collect::<String>()
             };
             assert_eq!(
-                marked(1, Modifier::REVERSED).trim(),
+                marked(0, Modifier::REVERSED).trim(),
                 if claude { "4 Claude" } else { "6 Flow" }
             );
             if claude {
-                assert_eq!(marked(3, Modifier::UNDERLINED), "Overview");
+                assert_eq!(marked(1, Modifier::UNDERLINED), "Overview");
             }
         }
     }
@@ -491,7 +724,7 @@ mod tests {
                 .draw(|frame| render_with_theme(frame, app, &theme))
                 .unwrap();
             let peak = theme.heat(1, 1).bg.unwrap();
-            let detail = layout::calculate(Rect::new(0, 0, 120, 24), app.tab).detail;
+            let detail = layout::for_app(Rect::new(0, 0, 120, 24), app).detail;
             let buffer = terminal.backend().buffer();
             detail
                 .positions()

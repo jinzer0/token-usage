@@ -1,3 +1,6 @@
+mod comparison;
+pub use comparison::{comparison_at, render_comparison};
+
 use crate::domain::TokenStats;
 use crate::ui::{
     app::{App, PaneFocus},
@@ -65,7 +68,22 @@ fn scope_title(app: &App) -> &'static str {
     }
 }
 
-fn delta(app: &App, position: usize, total: u64, theme: &Theme) -> Option<(String, Style)> {
+fn compact_count(value: u64) -> String {
+    let amount = format::token_count(value);
+    if amount.len() > 7 {
+        format!("{value:.2e}")
+    } else {
+        amount
+    }
+}
+
+fn delta(
+    app: &App,
+    position: usize,
+    total: u64,
+    theme: &Theme,
+    count: fn(u64) -> String,
+) -> Option<(String, Style)> {
     let index = app.visible_dates[position];
     app.snapshot.dates[index].day?;
     let previous = *app.visible_dates.get(position + 1)?;
@@ -74,15 +92,9 @@ fn delta(app: &App, position: usize, total: u64, theme: &Theme) -> Option<(Strin
     let delta = i128::from(total) - i128::from(previous.total_tokens);
     let magnitude = delta.unsigned_abs() as u64;
     let (text, style) = if delta > 0 {
-        (
-            format!("+{}", format::token_count(magnitude)),
-            theme.delta_positive(),
-        )
+        (format!("+{}", count(magnitude)), theme.delta_positive())
     } else if delta < 0 {
-        (
-            format!("-{}", format::token_count(magnitude)),
-            theme.delta_negative(),
-        )
+        (format!("-{}", count(magnitude)), theme.delta_negative())
     } else {
         ("+0".into(), theme.muted_text())
     };
@@ -117,7 +129,13 @@ fn compact_item(
     )];
 
     let total_str = format::token_count(tokens.total_tokens);
-    let delta_info = delta(app, position, tokens.total_tokens, theme);
+    let delta_info = delta(
+        app,
+        position,
+        tokens.total_tokens,
+        theme,
+        format::token_count,
+    );
     if let Some((delta_str, delta_style)) = delta_info {
         let two_space_len =
             2 + format::display_width(&total_str) + 2 + format::display_width(&delta_str);
@@ -218,18 +236,25 @@ fn breakdown(tokens: &TokenStats) -> Option<[u64; 3]> {
 }
 
 // The data is newest first. Keep the selection near the middle until an end is reached.
-fn columns(app: &App, area: Rect) -> impl Iterator<Item = (usize, Rect)> {
-    let area = area.inner(Margin::new(2, 0));
-    let count = app.visible_dates.len().min(7);
+fn date_window(app: &App, capacity: usize) -> std::ops::Range<usize> {
+    let count = app.visible_dates.len().min(capacity);
     let start = app
         .selected_date_position()
         .unwrap_or_default()
         .saturating_sub(count / 2)
         .min(app.visible_dates.len() - count);
-    (0..count).map(move |i| {
+    start..start + count
+}
+
+fn columns(app: &App, area: Rect) -> impl Iterator<Item = (usize, Rect)> {
+    let area = area.inner(Margin::new(2, 0));
+    // Leave room for a selection marker, MM/DD and space between columns.
+    let dates = date_window(app, usize::from(area.width / 10));
+    let count = dates.len();
+    dates.rev().enumerate().map(move |(i, pos)| {
         let x = |j| area.x + (usize::from(area.width) * j / count) as u16;
         (
-            start + count - 1 - i,
+            pos,
             Rect::new(
                 x(i),
                 area.y.saturating_add(1),
@@ -238,6 +263,20 @@ fn columns(app: &App, area: Rect) -> impl Iterator<Item = (usize, Rect)> {
             ),
         )
     })
+}
+
+fn stacked_bars(area: Rect, tokens: impl Iterator<Item = TokenStats>) -> bool {
+    if area.height < 8 {
+        return false;
+    }
+    let mut positive = false;
+    for value in tokens {
+        if breakdown(&value).is_none() {
+            return false;
+        }
+        positive |= value.total_tokens > 0;
+    }
+    positive
 }
 
 pub(crate) fn date_at(app: &App, area: Rect, col: u16, row: u16) -> Option<usize> {
@@ -251,6 +290,14 @@ pub(crate) fn date_at(app: &App, area: Rect, col: u16, row: u16) -> Option<usize
             && calendar.contains(point)
         {
             return calendar_date_at(app, calendar, point);
+        }
+        if row == area.y + 1
+            && stacked_bars(
+                area,
+                columns(app, area).filter_map(|(pos, _)| app.date_tokens(app.visible_dates[pos])),
+            )
+        {
+            return None;
         }
         return columns(app, area)
             .find(|(_, rect)| rect.contains(point))
@@ -336,11 +383,7 @@ fn render_timeline(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) 
     let bar_width = (column_width / 4).clamp(2, 3);
     let inline_weekday = column_width >= 13;
     let stacked_weekday = !inline_weekday && area.height >= 7;
-    let stacked = area.height >= 8
-        && peak > 0
-        && days
-            .iter()
-            .all(|(_, _, tokens)| breakdown(tokens).is_some());
+    let stacked = stacked_bars(area, days.iter().map(|(_, _, tokens)| tokens.clone()));
     if stacked {
         let mut legend = Line::default();
         for (i, title) in ["Cache read", "New input", "Output"]
@@ -499,7 +542,7 @@ fn render_summary(
         Span::styled(format!("{day}  "), theme.selected_row()),
         Span::styled(&amount, theme.number()),
     ];
-    let change = delta(app, pos, value, theme);
+    let change = delta(app, pos, value, theme, compact_count);
     let used = 2
         + day.len()
         + amount.len()
@@ -588,8 +631,7 @@ mod tests {
         assert!(text.contains("300 tokens +200 vs prev usage day"));
     }
 
-    #[test]
-    fn rolling_columns_are_chronological_and_clicks_use_absolute_positions() {
+    fn many_dates() -> App {
         let mut snapshot = crate::ui::app::daily_test_snapshot([false, true, false]);
         let base = snapshot.dates[0].clone();
         for n in 1..11 {
@@ -599,6 +641,12 @@ mod tests {
         }
         let mut app = App::new(snapshot);
         app.switch_tab(ViewTab::Dates);
+        app
+    }
+
+    #[test]
+    fn rolling_columns_are_chronological_and_clicks_use_absolute_positions() {
+        let mut app = many_dates();
         let area = Rect::new(4, 3, 80, 5);
         for (pos, left, right) in [(0, 6, 0), (5, 8, 2), (10, 10, 4)] {
             app.select_date_at(pos);
@@ -622,6 +670,69 @@ mod tests {
             assert_eq!(date_at(&app, area, 44, 3), None);
             assert_eq!(date_at(&app, area, 44, 7), None);
         }
+    }
+
+    #[test]
+    fn timeline_uses_remaining_width_after_calendar() {
+        let mut app = many_dates();
+        for (width, count) in [(80, 7), (100, 9), (140, 9), (160, 11)] {
+            let area = Rect::new(0, 0, width, 10);
+            let (bars, _) = timeline_areas(area);
+            let text = screen(&mut app, width, 10);
+            assert!(text.contains(&format!("{count} of 11 shown")));
+            assert_eq!(date_at(&app, area, 2, 5), Some(count - 1));
+            assert_eq!(date_at(&app, area, bars.right() - 3, 5), Some(0));
+        }
+    }
+
+    fn comparison_screen(app: &App, area: Rect) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(area.right(), area.bottom())).unwrap();
+        terminal
+            .draw(|frame| render_comparison(frame, area, app, &Theme::default()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (area.y..area.bottom())
+            .map(|y| {
+                (area.x..area.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn comparison_follows_selection_and_skips_headings_and_footer() {
+        let mut app = many_dates();
+        let area = Rect::new(3, 4, 60, 6);
+        app.move_date(6);
+        let lines = comparison_screen(&app, area);
+        assert!(lines[0].contains("5–8 of 11"));
+        assert!(lines[4].contains("› 02/27"));
+        assert_eq!(comparison_at(&app, area, 5), None);
+        assert_eq!(comparison_at(&app, area, 6), Some(4));
+        assert_eq!(comparison_at(&app, area, 8), Some(6));
+        assert_eq!(comparison_at(&app, area, 10), None);
+        app.move_date(4);
+        assert_eq!(comparison_at(&app, area, 9), Some(10));
+        assert!(comparison_screen(&app, area)[5].contains("› 02/19"));
+    }
+
+    #[test]
+    fn comparison_sums_pinned_days_and_excludes_unknown_deltas() {
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
+        app.open_session_dates();
+        let area = Rect::new(0, 0, 96, 9);
+        let lines = comparison_screen(&app, area);
+        let fields = |i: usize| lines[i].split_whitespace().collect::<Vec<_>>();
+        assert!(lines[1].contains("Δ vs last active"));
+        assert_eq!(
+            fields(2),
+            ["›", "03/11", "Wed", "300", "+200", "10", "190", "100"]
+        );
+        assert_eq!(fields(3), ["03/10", "Tue", "100", "—", "10", "50", "40"]);
+        assert_eq!(fields(4), ["Unknown", "700", "—", "10", "390", "300"]);
+        assert_eq!(fields(6), ["All", "days", "1.1K", "30", "630", "440"]);
+        assert_eq!(comparison_at(&app, area, 6), None);
     }
 
     #[test]
@@ -708,6 +819,7 @@ mod tests {
             assert_eq!(date_at(&app, area, x, calendar.y + 4), Some(0));
             assert_eq!(date_at(&app, area, x, calendar.y + 3), Some(1));
             assert_eq!(date_at(&app, area, x, calendar.y + 2), None);
+            assert_eq!(date_at(&app, area, bars.x + 3, bars.y + 1), None);
             assert_eq!(date_at(&app, area, bars.x + 3, bars.y + 4), Some(2));
             assert_eq!(date_at(&app, area, bars.right() - 3, bars.y + 4), Some(0));
         }
