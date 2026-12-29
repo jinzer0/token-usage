@@ -1,4 +1,4 @@
-use super::{App, CLIENTS, Flow, KINDS, Theme, compact, format, gap};
+use super::{App, CLIENTS, Flow, KINDS, Theme, compact, format};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -122,7 +122,17 @@ pub(super) fn render(frame: &mut Frame<'_>, area: Rect, flow: &Flow, theme: &The
     let count = active(&totals)
         .max(active(&flow.sum.clients))
         .max(active(&flow.sum.kinds));
-    let spacing = i32::from(gap(area.height)) * 4;
+    // Widen gaps only when every visible model retains at least one dot.
+    let double_gap_dots = i32::from(area.height) * 4 - (count - 1) * 8;
+    let spacing = if area.height >= 22
+        && totals
+            .iter()
+            .all(|&n| u128::from(n) * double_gap_dots as u128 >= u128::from(flow.sum.total()))
+    {
+        8
+    } else {
+        4
+    };
     let column = |counts: &[u64], min| {
         let top = (count - active(counts)) * spacing / 2;
         let bottom = top + i32::from(area.height) * 4 - (count - 1) * spacing;

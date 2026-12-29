@@ -1,5 +1,5 @@
 //! Clickable treemaps share the same weighted geometry for drawing and hit tests.
-use super::table;
+use super::{charts, table};
 use crate::ui::{
     app::{App, ViewTab},
     format,
@@ -273,7 +273,64 @@ pub(super) fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme
                 frame.render_widget(Line::styled(value, style), line(y + 1));
             }
         }
+        if expanded
+            && width >= 12
+            && r.height >= 5
+            && let Some(pos) = tile.pos
+        {
+            let cache_row = r.bottom() - 1 - u16::from(r.height >= 6);
+            let (cache, trend) = tile_metrics(app, pos, width);
+            frame.render_widget(Line::styled(cache, style), line(cache_row));
+            if let Some(trend) = trend {
+                frame.render_widget(Line::styled(trend, style), line(cache_row - 1));
+            }
+        }
     }
+}
+
+fn tile_metrics(app: &App, pos: usize, width: usize) -> (String, Option<String>) {
+    // The date view reports only the selected day's counters.
+    let days = if app.tab == ViewTab::Dates {
+        Vec::new()
+    } else {
+        app.recent_days()
+    };
+    let (tokens, values): (_, Vec<u64>) = if app.tab == ViewTab::Models {
+        let model = &app.model_rows[pos];
+        (
+            Some(model.tokens.clone()),
+            days.iter()
+                .map(|&day| app.model_tokens_on(&model.model, day))
+                .collect(),
+        )
+    } else {
+        let index = app.filtered_sessions[pos];
+        let session = &app.snapshot.sessions[index];
+        (
+            app.display_session_tokens(index),
+            days.iter()
+                .map(|&day| {
+                    session
+                        .daily
+                        .iter()
+                        .find(|d| d.day == Some(day))
+                        .map_or(0, |d| d.tokens.total_tokens)
+                })
+                .collect(),
+        )
+    };
+    let rate = tokens
+        .filter(|t| t.input_total > 0 && t.cache_read <= t.input_total)
+        .map_or_else(
+            || "—".into(),
+            |t| format::percentage(t.cache_read, t.input_total),
+        );
+    let label = if width >= 17 { "Cache read" } else { "Cache" };
+    let trend = (!days.is_empty()).then(|| {
+        let prefix = if width >= 22 { "Activity  " } else { "" };
+        format!("{prefix}{}d  {}", days.len(), charts::spark(&values))
+    });
+    (format!("{label}  {rate}"), trend)
 }
 
 #[cfg(test)]
@@ -327,6 +384,40 @@ mod tests {
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn expanded_metrics_follow_filtered_rows_and_stay_inside_tiles() {
+        let mut app = App::new(daily_test_snapshot([true; 3]));
+        let area = Rect::new(0, 0, 64, 14);
+        let screen = draw(&app, area, true);
+        assert!(
+            screen.contains("7d  ·····▃█") && screen.contains("Cache read  4.5%"),
+            "{screen}"
+        );
+        assert!(!draw(&app, Rect::new(0, 0, 30, 6), true).contains("Cache"));
+        app.switch_tab(ViewTab::Models);
+        app.start_search();
+        for c in "day-new".chars() {
+            app.push_search_char(c);
+        }
+        let screen = draw(&app, area, false);
+        assert!(
+            screen.contains("7d  ······█") && screen.contains("Cache read  5.0%"),
+            "{screen}"
+        );
+        assert!(!screen.contains("day-old"));
+        let tile = tiles(&app, plot(area)).remove(0);
+        assert_eq!(
+            at(
+                &app,
+                area,
+                Position::new(tile.rect.x + 1, tile.rect.bottom() - 2)
+            ),
+            Some(0)
+        );
+        app.model_rows[0].tokens.input_total = 0;
+        assert!(draw(&app, area, true).contains("Cache read  —"));
     }
 
     #[test]

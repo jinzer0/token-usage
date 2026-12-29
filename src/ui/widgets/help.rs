@@ -25,11 +25,11 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
             hint(
                 theme,
                 "5 / 6",
-                "Overview / Flow · j/k focus model, Esc clear",
+                "Overview / Flow · j/k or click model, Esc clear",
             ),
             hint(theme, "Tab / ←→", "focus pane · j/k or ↑↓ move"),
             hint(theme, "g / G", "first / last item · PgUp/PgDn page"),
-            hint(theme, "[ / ]", "date · Δ versus previous usage day"),
+            hint(theme, "[ / ]", "select date · Δ versus previous usage day"),
             hint(
                 theme,
                 "J/K / Pg",

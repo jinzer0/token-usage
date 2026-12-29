@@ -1,9 +1,12 @@
-use super::charts;
+use super::{
+    charts,
+    projects::{Project, Projects},
+};
 use crate::{
     domain::Client,
     ui::{
         app::{App, ViewTab},
-        format::{percentage, token_count},
+        format::{percentage, single_line, token_count, truncate_ellipsis},
         theme::Theme,
     },
 };
@@ -24,6 +27,9 @@ struct Usage {
     total: u64,
     input: u64,
     cache: u64,
+    invalid_cache: bool,
+    uncached: u64,
+    writes: u64,
     output: u64,
     daily: Vec<u64>,
 }
@@ -37,7 +43,7 @@ fn identity(client: Client) -> (&'static str, usize) {
     }
 }
 
-fn recent_window(app: &App, end: NaiveDate) -> Vec<NaiveDate> {
+pub(super) fn recent_window(app: &App, end: NaiveDate) -> Vec<NaiveDate> {
     (0..28)
         .rev()
         .filter_map(|i| end.checked_sub_days(Days::new(i)))
@@ -45,7 +51,8 @@ fn recent_window(app: &App, end: NaiveDate) -> Vec<NaiveDate> {
         .collect()
 }
 
-fn by_client(app: &App, days: &[NaiveDate]) -> BTreeMap<Client, Usage> {
+fn summarize(app: &App, days: &[NaiveDate]) -> (BTreeMap<Client, Usage>, Vec<Project>) {
+    let mut projects = Projects::default();
     let mut clients = BTreeMap::new();
     for (i, session) in app.snapshot.sessions.iter().enumerate() {
         if !app.client_filter.matches(session.key.client) {
@@ -54,14 +61,18 @@ fn by_client(app: &App, days: &[NaiveDate]) -> BTreeMap<Client, Usage> {
         let Some(tokens) = app.filtered_session_tokens(i) else {
             continue;
         };
+        projects.add(session.workspace.as_deref(), &tokens);
         let usage = clients.entry(session.key.client).or_insert_with(|| Usage {
             daily: vec![0; days.len()],
             ..Usage::default()
         });
         usage.sessions += 1;
+        usage.invalid_cache |= !super::projects::valid_cache(&tokens);
         usage.total = usage.total.saturating_add(tokens.total_tokens);
         usage.input = usage.input.saturating_add(tokens.input_total);
         usage.cache = usage.cache.saturating_add(tokens.cache_read);
+        usage.uncached = usage.uncached.saturating_add(tokens.input_uncached);
+        usage.writes = usage.writes.saturating_add(tokens.cache_write);
         usage.output = usage.output.saturating_add(tokens.output_total);
         for bucket in &session.daily {
             if let Some(day) = bucket.day
@@ -71,7 +82,7 @@ fn by_client(app: &App, days: &[NaiveDate]) -> BTreeMap<Client, Usage> {
             }
         }
     }
-    clients
+    (clients, projects.ranked())
 }
 
 fn row(area: Rect, offset: u16) -> Rect {
@@ -106,7 +117,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     let area = area.inner(Margin::new(2, 0));
     let end = app.recent_days().last().copied().unwrap_or(app.trend_today);
     let days = recent_window(app, end);
-    let clients = by_client(app, &days);
+    let (clients, projects) = summarize(app, &days);
     if clients.is_empty() {
         frame.render_widget(
             Line::styled("No usage for this client and period", theme.muted_text()).centered(),
@@ -176,7 +187,21 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     } else {
         0
     };
-    let chart_height = 11 + padding;
+    // Reserve a heading and three rows for the input breakdown. On compact
+    // screens spend the available height on the chart and client table first.
+    let extra = area.height.saturating_sub(23 + clients.len() as u16);
+    let show_summary = area.height >= 23 + clients.len() as u16;
+    let chart_height = 11
+        + if show_summary {
+            let entries = app.model_rows.len().max(projects.len()).clamp(3, 10) as u16;
+            let reserve = (2 * entries + 2).max(9);
+            extra
+                .saturating_sub(1)
+                .min(2)
+                .max((extra + 4).saturating_sub(reserve))
+        } else {
+            padding
+        };
     let left = Rect::new(
         area.x,
         area.y + top,
@@ -195,6 +220,130 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
         let y = left.bottom() + u16::from(area.height >= 18 + clients.len() as u16);
         let table = Rect::new(area.x, y, area.width, area.bottom() - y);
         render_clients(frame, table, &clients, total, theme);
+        if show_summary {
+            let start = table.y + 4 + clients.len() as u16;
+            let area = Rect::new(area.x, start, area.width, area.bottom() - start);
+            render_summary(frame, area, app, &clients, &projects, total, theme);
+        }
+    }
+}
+
+fn render_summary(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &App,
+    clients: &BTreeMap<Client, Usage>,
+    projects: &[Project],
+    total: u64,
+    theme: &Theme,
+) {
+    let mut models: Vec<_> = app.model_rows.iter().collect();
+    models.sort_by_key(|m| (std::cmp::Reverse(m.tokens.total_tokens), &m.model));
+    let models: Vec<_> = models
+        .iter()
+        .map(|m| (m.model.as_str(), m.tokens.total_tokens))
+        .collect();
+    let projects: Vec<_> = projects
+        .iter()
+        .map(|p| (p.name.as_str(), p.tokens))
+        .collect();
+
+    // Weight cache efficiency by input tokens, never by number of clients.
+    let sum = |field: fn(&Usage) -> u64| clients.values().map(field).fold(0, u64::saturating_add);
+    let input = sum(|c| c.input);
+    let mix = [
+        ("Cache read", sum(|c| c.cache)),
+        ("Uncached", sum(|c| c.uncached)),
+        ("Cache write", sum(|c| c.writes)),
+    ];
+    // Codex and GJC already include writes in uncached input. Only stack
+    // writes if the source reported three disjoint categories.
+    let separate_writes = mix.iter().map(|r| u128::from(r.1)).sum::<u128>() == u128::from(input);
+    let column_width = (area.width - 6) / 3;
+    let stride = if area.height >= 9
+        && models.len().max(projects.len()) <= usize::from((area.height - 2) / 2)
+    {
+        2
+    } else {
+        1
+    };
+    let first = 1 + u16::from(area.height >= 5) + u16::from(area.height >= 6);
+    for (index, (number, title, entries, denominator)) in [
+        ("04", "Model share", models.as_slice(), total),
+        ("05", "Top projects", projects.as_slice(), total),
+        (
+            "06",
+            "Cache efficiency",
+            &mix[..],
+            if mix[0].1 <= input && clients.values().all(|usage| !usage.invalid_cache) {
+                input
+            } else {
+                0
+            },
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = area.x + (column_width + 3) * index as u16;
+        let width = if index == 2 {
+            area.right() - x
+        } else {
+            column_width
+        };
+        let pane = Rect::new(x, area.y, width, area.height);
+        let limit = usize::from((area.height - first).div_ceil(stride));
+        let shown = entries.len().min(limit);
+        let caption = if index == 2 {
+            format!("{} input", token_count(input))
+        } else if entries.len() > shown {
+            format!("{shown}/{}", entries.len())
+        } else {
+            entries.len().to_string()
+        };
+        let caption = if title.len() + caption.len() + 2 <= usize::from(width) {
+            caption
+        } else {
+            String::new()
+        };
+        heading(frame, pane, number, title, caption, theme);
+        let parts = if index == 2 && !separate_writes {
+            2
+        } else {
+            shown
+        };
+        if area.height >= 5 && denominator > 0 {
+            frame.render_widget(
+                charts::share_strip(
+                    entries.iter().take(parts).map(|r| r.1),
+                    denominator,
+                    width.into(),
+                    theme,
+                ),
+                row(pane, 1),
+            );
+        }
+        for (i, &(name, tokens)) in entries.iter().take(shown).enumerate() {
+            let line = row(pane, first + i as u16 * stride);
+            let share = if i >= parts || denominator == 0 {
+                "—".into()
+            } else if width >= 32 {
+                charts::precise_percentage(tokens, denominator)
+            } else {
+                percentage(tokens, denominator)
+            };
+            let share_width = if width >= 32 { 9 } else { 6 };
+            let value = Line::from(vec![
+                Span::styled(token_count(tokens), theme.title()),
+                Span::styled(format!("{share:>share_width$}"), theme.series(i)),
+            ]);
+            let label = truncate_ellipsis(
+                &single_line(name),
+                usize::from(width).saturating_sub(value.width() + 1),
+            );
+            frame.render_widget(Line::styled(label, theme.series(i)), line);
+            frame.render_widget(value.right_aligned(), line);
+        }
     }
 }
 
@@ -441,6 +590,40 @@ pub(super) fn calendar(
     }
     legend.push_span(Span::styled("More", theme.muted_text()));
     frame.render_widget(legend.right_aligned(), row(area, area.height - 1));
+    if !dates && area.height >= 17 {
+        // Compare consecutive seven-day windows ending on the calendar's last day.
+        let weeks = values
+            .rchunks(7)
+            .take(usize::from(area.height - 14))
+            .enumerate()
+            .filter(|(_, week)| week.iter().any(Option::is_some))
+            .map(|(i, week)| {
+                (
+                    end - Days::new(i as u64 * 7),
+                    week.iter()
+                        .flatten()
+                        .copied()
+                        .fold(0u64, u64::saturating_add),
+                )
+            })
+            .collect::<Vec<_>>();
+        let peak = weeks.iter().map(|(_, value)| *value).max().unwrap_or(0);
+        if weeks.len() < 2 || peak == 0 {
+            return;
+        }
+        frame.render_widget(
+            Line::styled("7 days ending", theme.column_header()),
+            row(area, 11),
+        );
+        for (i, (day, value)) in weeks.into_iter().enumerate() {
+            let count = token_count(value);
+            let mut line = Line::styled(format!("{}  ", day.format("%m/%d")), theme.muted_text());
+            let bar_width = usize::from(area.width).saturating_sub(8 + count.len().max(8));
+            charts::share_bar(&mut line, value, peak, bar_width, 0, theme);
+            line.push_span(Span::styled(format!("{count:>9}"), theme.number()));
+            frame.render_widget(line, row(area, 12 + i as u16));
+        }
+    }
 }
 
 fn render_clients(
@@ -504,7 +687,7 @@ fn render_clients(
         } else {
             String::new()
         };
-        let cache = if usage.input > 0 && usage.cache <= usage.input {
+        let cache = if usage.input > 0 && !usage.invalid_cache && usage.cache <= usage.input {
             percentage(usage.cache, usage.input)
         } else {
             "—".into()
@@ -555,10 +738,41 @@ mod tests {
     }
 
     #[test]
+    fn summary_is_independent_of_session_search_and_adapts_to_height() {
+        let mut snapshot = daily_test_snapshot([true; 3]);
+        snapshot.sessions[0].workspace = Some("/path/demo".into());
+        let mut app = App::new(snapshot);
+        app.switch_tab(ViewTab::Overview);
+        app.search.query = "absent".into();
+        app.rebuild_filter();
+        assert!(app.filtered_sessions.is_empty());
+        for (width, height) in [(80, 24), (100, 25), (160, 31), (200, 45)] {
+            let output = screen(&app, width, height, true);
+            for label in [
+                "Model share",
+                "Top projects",
+                "Cache efficiency",
+                "demo",
+                "day-new",
+                "Uncached",
+            ] {
+                assert!(output.contains(label), "missing {label} in {output}");
+            }
+            if width >= 160 {
+                assert!(
+                    output.contains("4.55%") && output.contains("63.64%"),
+                    "{output}"
+                );
+            }
+        }
+        assert!(!screen(&app, 80, 23, false).contains("Model share"));
+    }
+
+    #[test]
     fn overview_keeps_undated_usage_out_of_the_calendar() {
         let app = App::new(daily_test_snapshot([true; 3]));
         let days = recent_window(&app, app.recent_days()[6]);
-        let clients = by_client(&app, &days);
+        let (clients, _) = summarize(&app, &days);
         let gjc = &clients[&Client::Gjc];
         assert_eq!(gjc.total, 1100);
         assert_eq!(gjc.daily[25..], [0, 100, 300]);

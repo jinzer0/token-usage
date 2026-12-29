@@ -1,4 +1,4 @@
-use crate::ui::{app::App, theme::Theme};
+use crate::ui::{app::App, format, theme::Theme};
 use chrono::NaiveDate;
 use ratatui::{
     Frame,
@@ -6,6 +6,78 @@ use ratatui::{
     text::{Line, Span},
 };
 use tui_chart::{Canvas, Marker};
+
+pub(super) fn precise_percentage(part: u64, total: u64) -> String {
+    if total == 0 || part == 0 {
+        return "0.00%".into();
+    }
+    let pct = part as f64 * 100.0 / total as f64;
+    if pct < 0.01 {
+        "<0.01%".into()
+    } else if part < total && pct >= 99.995 {
+        ">99.99%".into()
+    } else {
+        format!("{pct:.2}%")
+    }
+}
+
+pub(super) fn share_bar(
+    line: &mut Line<'static>,
+    value: u64,
+    total: u64,
+    width: usize,
+    index: usize,
+    theme: &Theme,
+) {
+    let filled = if total == 0 {
+        0
+    } else {
+        ((u128::from(value.min(total)) * width as u128 + u128::from(total / 2)) / u128::from(total))
+            as usize
+    };
+    let mark = if value > 0 && total > 0 && filled == 0 && width > 0 {
+        "▏".into()
+    } else {
+        theme.series_mark(index).repeat(filled)
+    };
+    let rest = width - format::display_width(&mark);
+    line.push_span(Span::styled(mark, theme.series(index)));
+    line.push_span(Span::styled("─".repeat(rest), theme.border()));
+}
+
+/// Each part must be disjoint and belong to this total. Reasoning is
+/// included in output and is reported separately by both inspectors.
+pub(super) fn token_mix(
+    lines: &mut Vec<Line<'static>>,
+    parts: &[(&str, u64)],
+    total: u64,
+    width: usize,
+    theme: &Theme,
+) {
+    let tokens = format::with_commas(total).len().max(9);
+    let bar = width.saturating_sub(12 + tokens + 9).min(24);
+    let gap = width.saturating_sub(12 + bar + tokens + 8).max(1);
+    lines.push(Line::from(vec![
+        Span::styled("Token mix", theme.selected_row()),
+        Span::styled(
+            format!("{:>pad$}   Share", "Tokens", pad = width.saturating_sub(17)),
+            theme.muted_text(),
+        ),
+    ]));
+    for (i, &(label, value)) in parts.iter().enumerate() {
+        let mut line = Line::styled(format!("{label:<12}"), theme.primary_text());
+        share_bar(&mut line, value, total, bar, i, theme);
+        line.push_span(Span::styled(
+            format!("{:>pad$}", format::with_commas(value), pad = tokens + gap),
+            theme.title(),
+        ));
+        line.push_span(Span::styled(
+            format!(" {:>7}", precise_percentage(value, total)),
+            theme.series(i),
+        ));
+        lines.push(line);
+    }
+}
 
 // Round cumulative boundaries so the segments fill exactly the represented share.
 pub(super) fn share_strip(

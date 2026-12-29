@@ -1,4 +1,5 @@
-use super::{scrollable_detail, table, treemap};
+mod adaptive;
+use super::{charts, scrollable_detail, table, treemap};
 use crate::{
     aggregate::EffortStats,
     domain::Client,
@@ -22,7 +23,9 @@ pub fn render(frame: &mut Frame<'_>, layout: AppLayout, app: &mut App, theme: &T
     // Search narrows the ranking and trend. Shares still use the entire client/period scope.
     let total = app.filtered_total_tokens();
     if let Some(chart_area) = layout.chart {
-        if app.treemap {
+        if layout.adaptive_models {
+            adaptive::trend(frame, chart_area, app, theme);
+        } else if app.treemap {
             render_overview(frame, chart_area, app, theme, total);
         } else {
             let (history, map) = treemap::chart_split(chart_area);
@@ -34,10 +37,24 @@ pub fn render(frame: &mut Frame<'_>, layout: AppLayout, app: &mut App, theme: &T
         if app.treemap {
             treemap::render_expanded(frame, models_area, app, theme);
         } else {
-            render_models_list(frame, models_area, app, theme, total);
+            render_models_list(
+                frame,
+                models_area,
+                app,
+                theme,
+                total,
+                layout.adaptive_models,
+            );
         }
     }
-    render_model_detail(frame, layout.detail, app, theme, total);
+    render_model_detail(
+        frame,
+        layout.detail,
+        app,
+        theme,
+        total,
+        layout.adaptive_models,
+    );
 }
 
 fn share_strip(
@@ -46,7 +63,7 @@ fn share_strip(
     width: usize,
     theme: &Theme,
 ) -> Line<'static> {
-    super::charts::share_strip(
+    charts::share_strip(
         rows.iter().map(|row| row.tokens.total_tokens),
         total,
         width,
@@ -54,20 +71,24 @@ fn share_strip(
     )
 }
 
-fn render_overview(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, total: u64) {
-    let area = area.inner(Margin::new(2, 0));
-    let width = area.width as usize;
+fn scope(app: &App) -> String {
     let client = if app.is_claude_workspace() {
         "Claude"
     } else {
         app.client_filter.label()
     };
-    let scope = match (client, app.period_filter) {
+    match (client, app.period_filter) {
         ("All", PeriodFilter::All) => "All clients".to_owned(),
         ("All", period) => period.label().into_owned(),
         (_, PeriodFilter::All) => client.to_owned(),
         (_, period) => format!("{client} · {}", period.label()),
-    };
+    }
+}
+
+fn render_overview(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, total: u64) {
+    let area = area.inner(Margin::new(2, 0));
+    let width = area.width as usize;
+    let scope = scope(app);
     let heading = Line::from(vec![
         Span::styled("MODEL SHARE", theme.title()),
         Span::styled(format!("  /  {scope}"), theme.muted_text()),
@@ -120,7 +141,7 @@ fn render_overview(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, 
         frame.render_widget(Line::from(spans), header);
         frame.render_widget(metrics, chart);
         let plot = Rect::new(header.x + offset as u16, header.y, available as u16, 2);
-        super::charts::trend(frame, plot, &values, theme);
+        charts::trend(frame, plot, &values, theme);
     } else {
         if spans.iter().map(Span::width).sum::<usize>() + 2 + metrics.width() <= width {
             spans.push(Span::raw("  "));
@@ -129,7 +150,7 @@ fn render_overview(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, 
             frame.render_widget(Line::from(spans), header);
             frame.render_widget(metrics, chart);
             frame.render_widget(
-                Line::styled(super::charts::spark(&values), theme.chart_bar()),
+                Line::styled(charts::spark(&values), theme.chart_bar()),
                 spark_row,
             );
             return;
@@ -138,7 +159,7 @@ fn render_overview(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme, 
         }
         frame.render_widget(Line::from(spans), header);
         frame.render_widget(
-            Line::styled(super::charts::spark(&values), theme.chart_bar()),
+            Line::styled(charts::spark(&values), theme.chart_bar()),
             chart,
         );
     }
@@ -217,7 +238,27 @@ fn padded_name(name: &str, width: usize) -> String {
     name
 }
 
-fn render_models_list(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme, total: u64) {
+fn spaced(area: Rect, count: usize) -> bool {
+    count.saturating_mul(2) <= usize::from(table::body(area).height)
+}
+
+pub(in crate::ui) fn row_at(area: Rect, model_count: usize, row: u16) -> Option<usize> {
+    let offset = table::row_at(area, row)?;
+    if spaced(area, model_count) {
+        (offset % 2 == 1 && offset / 2 < model_count).then_some(offset / 2)
+    } else {
+        (offset < model_count).then_some(offset)
+    }
+}
+
+fn render_models_list(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &mut App,
+    theme: &Theme,
+    total: u64,
+    adaptive: bool,
+) {
     let focused = app.focus == PaneFocus::Models;
     let selected = app.selected_model_position();
     let body = table::body(area);
@@ -234,7 +275,10 @@ fn render_models_list(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &
     } else {
         "↓"
     };
-    let sort = format!("{} {arrow}", app.model_sort.label());
+    let mut sort = format!("{} {arrow}", app.model_sort.label());
+    if adaptive {
+        sort = format!("{}  ·  {sort}", scope(app));
+    }
     let sessions = app
         .model_rows
         .iter()
@@ -276,14 +320,26 @@ fn render_models_list(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &
         }
     }
     let part_width = |n| widths[..n].iter().sum::<usize>() + n;
+    // The adaptive layout moves share beside the model, reserving room
+    // for a proportional bar, a gap and two extra percentage digits.
     let parts = match extra {
+        n if adaptive && app.breakdown && n >= part_width(3) + 10 => 3,
+        n if adaptive && n >= part_width(2) + 10 => 2,
+        _ if adaptive => 0,
         n if n >= part_width(3) + days.len() * 3 => 3,
         n if app.breakdown && n >= part_width(3) => 3,
         n if app.breakdown && n >= part_width(2) => 2,
         _ => 0,
     };
     let part_width = part_width(parts);
+    let bar_width = if adaptive {
+        (extra - part_width).saturating_sub(4).clamp(3, 18)
+    } else {
+        0
+    };
+    let share_extra = if adaptive { bar_width + 3 } else { 0 };
     let day_width = (extra - part_width)
+        .saturating_sub(share_extra + if adaptive { 7 } else { 0 })
         .checked_div(days.len())
         .unwrap_or_default()
         .saturating_sub(1)
@@ -291,8 +347,13 @@ fn render_models_list(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &
     if day_width == 0 {
         days.clear();
     }
-    let name_width = room - days.len() * (day_width + 1) - part_width;
-    let visible = table::visible_rows(&mut app.model_list_state, app.model_rows.len(), body.height);
+    let name_width = room.saturating_sub(days.len() * (day_width + 1) + part_width + share_extra);
+    let spaced = adaptive && spaced(area, app.model_rows.len());
+    let visible = table::visible_rows(
+        &mut app.model_list_state,
+        app.model_rows.len(),
+        if spaced { body.height / 2 } else { body.height },
+    );
     let (activity, peak) = model_activity(app, &days);
     let title = table::heading(&title, &sort, &days, width, focused, theme);
     let sorted = |column| {
@@ -306,6 +367,12 @@ fn render_models_list(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &
         Span::styled(format!("{:>rank$}{gap}", "#"), theme.muted_text()),
         Span::styled(padded_name("Model", name_width), sorted(ModelSort::Name)),
     ]);
+    if adaptive {
+        labels.push_span(Span::styled(
+            padded_name(" Token share", bar_width + 9),
+            theme.header(),
+        ));
+    }
     if !days.is_empty() {
         labels.push_span(" ");
         labels
@@ -330,7 +397,9 @@ fn render_models_list(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &
         format!(" {:>tokens$}", "Tokens"),
         sorted(ModelSort::Tokens),
     ));
-    labels.push_span(Span::styled(" Share", theme.header()));
+    if !adaptive {
+        labels.push_span(Span::styled(" Share", theme.header()));
+    }
     table::render_header(frame, area, title, labels, theme);
 
     let items = visible.map(|pos| {
@@ -350,13 +419,43 @@ fn render_models_list(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &
         } else {
             format!("{:02}", pos + 1)
         };
+        let color = if adaptive {
+            theme
+                .series(pos)
+                .add_modifier(ratatui::style::Modifier::BOLD)
+        } else {
+            theme.primary_text()
+        };
         let mut spans = vec![
-            Span::styled(format!("{index:>rank$}{gap}"), style(theme.muted_text())),
             Span::styled(
-                padded_name(&row.model, name_width),
-                style(theme.primary_text()),
+                format!("{index:>rank$}{gap}"),
+                style(if adaptive {
+                    theme.series(pos)
+                } else {
+                    theme.muted_text()
+                }),
             ),
+            Span::styled(padded_name(&row.model, name_width), style(color)),
         ];
+        if adaptive {
+            let mut bar = Line::raw(" ");
+            charts::share_bar(
+                &mut bar,
+                row.tokens.total_tokens,
+                total,
+                bar_width,
+                pos,
+                theme,
+            );
+            spans.extend(bar.spans);
+            spans.push(Span::styled(
+                format!(
+                    " {:>7}",
+                    charts::precise_percentage(row.tokens.total_tokens, total)
+                ),
+                theme.series(pos),
+            ));
+        }
         if let Some(values) = activity.get(row.model.as_str()) {
             spans.push(Span::raw(" "));
             spans.extend(table::heat_row(theme, &values[..days.len()], peak, day_width).spans);
@@ -376,11 +475,18 @@ fn render_models_list(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &
             format!(" {:>tokens$}", format::token_count(stats.total_tokens)),
             style(theme.number()),
         ));
-        spans.push(Span::styled(
-            format!(" {:>5}", format::percentage(stats.total_tokens, total)),
-            style(theme.series(pos)),
-        ));
-        ListItem::new(Line::from(spans).style(style(theme.muted_text())))
+        if !adaptive {
+            spans.push(Span::styled(
+                format!(" {:>5}", format::percentage(stats.total_tokens, total)),
+                style(theme.series(pos)),
+            ));
+        }
+        let line = Line::from(spans).style(style(theme.muted_text()));
+        if spaced {
+            ListItem::new(vec![Line::default(), line])
+        } else {
+            ListItem::new(line)
+        }
     });
     frame.render_widget(List::new(items), body);
 }
@@ -391,6 +497,7 @@ fn render_model_detail(
     app: &mut App,
     theme: &Theme,
     filtered_total: u64,
+    adaptive: bool,
 ) {
     let inner = area.inner(Margin::new(2, 0));
     if inner.height < 3 || inner.width == 0 {
@@ -410,7 +517,17 @@ fn render_model_detail(
     };
     let width = usize::from(inner.width);
     let focused = app.focus == PaneFocus::Details;
-    let title = format::truncate_ellipsis(&row.model, width);
+    let mut title = format::truncate_ellipsis(&row.model, width);
+    if adaptive {
+        let pos = format!(
+            "{:02} / {:02}",
+            app.selected_model_position().unwrap_or(0) + 1,
+            app.model_rows.len()
+        );
+        if format::display_width(&title) + pos.len() + 2 <= width {
+            title = format!("{}{}", padded_name(&title, width - pos.len()), pos);
+        }
+    }
     frame.render_widget(
         Line::styled(
             title,
@@ -422,7 +539,15 @@ fn render_model_detail(
         ),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
-    let lines = model_detail_lines(app, row, filtered_total, theme, width, inner.height >= 10);
+    let lines = model_detail_lines(
+        app,
+        row,
+        filtered_total,
+        theme,
+        width,
+        inner.height,
+        adaptive,
+    );
     let paragraph = scrollable_detail(app, lines, inner.width, viewport_height);
     frame.render_widget(
         paragraph,
@@ -466,8 +591,13 @@ fn model_detail_lines(
     filtered_total: u64,
     theme: &Theme,
     width: usize,
-    roomy: bool,
+    height: u16,
+    adaptive: bool,
 ) -> Vec<Line<'static>> {
+    let roomy = height >= 10;
+    let expanded = adaptive
+        && !app.breakdown
+        && usize::from(height) >= 24 + row.efforts.len() + row.top_sessions.len();
     let mut lines = Vec::new();
     let clients = row
         .clients
@@ -475,16 +605,40 @@ fn model_detail_lines(
         .map(|c| c.to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    let pct = format::percentage(row.tokens.total_tokens, filtered_total);
-
-    lines.push(Line::from(vec![
-        Span::styled(
+    if expanded {
+        lines.push(Line::default());
+    }
+    let (amount, pct) = if adaptive {
+        let amount = format!("{} tokens", format::with_commas(row.tokens.total_tokens));
+        let pct = charts::precise_percentage(row.tokens.total_tokens, filtered_total);
+        let pct = if amount.len() + pct.len() + 11 <= width {
+            format!("{pct} of total")
+        } else {
+            pct
+        };
+        let padded = format::pad_left(&pct, width.saturating_sub(amount.len()).max(pct.len() + 1));
+        (amount, padded)
+    } else {
+        (
             format!("{} tokens", row.tokens.total_tokens),
-            theme.selected_row(),
+            format!(
+                "  ·  {}",
+                format::percentage(row.tokens.total_tokens, filtered_total)
+            ),
+        )
+    };
+    lines.push(Line::from(vec![
+        Span::styled(amount, theme.selected_row()),
+        Span::styled(
+            pct,
+            if adaptive {
+                theme.bar_full()
+            } else {
+                theme.header()
+            },
         ),
-        Span::styled(format!("  ·  {pct}"), theme.header()),
     ]));
-    if app.breakdown {
+    if app.breakdown && !adaptive {
         push_components(&mut lines, row, theme, width);
         lines.push(Line::default());
     }
@@ -502,6 +656,14 @@ fn model_detail_lines(
     if roomy {
         lines.extend(&mut metadata);
     }
+    let divider = || Line::styled("─".repeat(width), theme.border());
+    if expanded {
+        lines.push(Line::default());
+        lines.push(divider());
+    }
+    if adaptive {
+        adaptive::mix(&mut lines, row, theme, width);
+    }
     let cache_denom = row.tokens.input_total.max(
         row.tokens
             .input_uncached
@@ -513,10 +675,19 @@ fn model_detail_lines(
         format!("Cache hit rate {cache_hit}"),
         theme.primary_text(),
     ));
-    if roomy {
+    if expanded {
+        lines.push(Line::default());
+        lines.push(divider());
+    }
+    if roomy && (!adaptive || height >= 23) {
         lines.push(Line::default());
     }
-    lines.push(Line::styled("Top Sessions", theme.title()));
+    let heading = if adaptive {
+        table::heading("Top Sessions", "Tokens Share", &[], width, true, theme)
+    } else {
+        Line::styled("Top Sessions", theme.title())
+    };
+    lines.push(heading);
     for (index, tokens) in &row.top_sessions {
         let session = &app.snapshot.sessions[*index];
         let tag = match session.key.client {
@@ -542,15 +713,26 @@ fn model_detail_lines(
         ]));
     }
     lines.extend(metadata);
-    lines.push(Line::default());
+    if !adaptive || height >= 23 {
+        lines.push(Line::default());
+    }
     if format::display_width(&row.model) > width {
         lines.push(Line::styled(row.model.clone(), theme.title()));
     }
-    if !app.breakdown {
+    if !adaptive && !app.breakdown {
         push_components(&mut lines, row, theme, width);
     }
-    lines.push(Line::default());
-    lines.push(Line::styled("Effort Breakdown", theme.title()));
+    if !adaptive {
+        lines.push(Line::default());
+    }
+    lines.push(Line::styled(
+        "Effort Breakdown",
+        if adaptive {
+            theme.selected_row()
+        } else {
+            theme.title()
+        },
+    ));
     let reason = |effort: &EffortStats| {
         format::reasoning(
             effort.tokens.reasoning_known,
@@ -672,6 +854,141 @@ fn push_components(
 mod tests {
     use super::*;
     #[test]
+    fn adaptive_ranking_tracks_pointer_rows_and_search_scope() {
+        use crate::ui::{app::ViewTab, layout};
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
+        app.switch_tab(ViewTab::Models);
+        for (width, height) in [(110, 22), (160, 34)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let layout = layout::for_app(Rect::new(0, 0, width, height), &app);
+            let area = layout.models.unwrap();
+            let result = terminal
+                .draw(|frame| render(frame, layout, &mut app, &Theme::default()))
+                .unwrap();
+            let rows = result
+                .buffer
+                .content
+                .chunks(width as usize)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>();
+            let screen = rows.join("\n");
+            for expected in [
+                "Token share",
+                "63.64%",
+                "27.27%",
+                "9.09%",
+                "02/12 – 03/11",
+                "28d",
+                "Token mix",
+                "03/05–03/11",
+            ] {
+                assert!(screen.contains(expected), "missing {expected} in {screen}");
+            }
+            for (i, row) in app.model_rows.iter().enumerate() {
+                let y = rows
+                    .iter()
+                    .position(|l| {
+                        l.chars()
+                            .take(area.width as usize)
+                            .collect::<String>()
+                            .contains(&row.model)
+                    })
+                    .unwrap() as u16;
+                assert_eq!(row_at(area, 3, y), Some(i));
+                assert_eq!(row_at(area, 3, y - 1), None);
+            }
+        }
+        app.start_search();
+        for ch in "old".chars() {
+            app.push_search_char(ch);
+        }
+        let mut terminal = Terminal::new(TestBackend::new(160, 34)).unwrap();
+        let result = terminal
+            .draw(|frame| {
+                render(
+                    frame,
+                    layout::for_app(frame.area(), &app),
+                    &mut app,
+                    &Theme::default(),
+                )
+            })
+            .unwrap();
+        let screen = result
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        for expected in ["9.09%", "Matching models", "peak 2026-03-10 100"] {
+            assert!(screen.contains(expected), "{expected}");
+        }
+    }
+
+    #[test]
+    fn three_effort_levels_fit_the_inspector_without_scrolling() {
+        use crate::{
+            domain::ReasoningEffort,
+            ui::{app::ViewTab, layout},
+        };
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = App::new(crate::ui::app::daily_test_snapshot([true; 3]));
+        app.switch_tab(ViewTab::Models);
+        let row = &mut app.model_rows[0];
+        row.top_sessions = vec![(0, 300), (0, 250), (0, 150)];
+        let effort = row.efforts[0].clone();
+        row.efforts = [
+            ReasoningEffort::High,
+            ReasoningEffort::Medium,
+            ReasoningEffort::Low,
+        ]
+        .into_iter()
+        .zip([300, 250, 150])
+        .map(|(level, tokens)| {
+            let mut item = effort.clone();
+            item.effort = Some(level);
+            item.tokens.total_tokens = tokens;
+            item
+        })
+        .collect();
+        let mut terminal = Terminal::new(TestBackend::new(160, 34)).unwrap();
+        let result = terminal
+            .draw(|frame| {
+                render(
+                    frame,
+                    layout::for_app(frame.area(), &app),
+                    &mut app,
+                    &Theme::default(),
+                )
+            })
+            .unwrap();
+        let screen = result
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        for level in ["high", "medium", "low"] {
+            assert!(screen.contains(level), "{level}");
+        }
+        assert_eq!(app.detail_max_scroll, 0);
+    }
+
+    #[test]
+    fn tiny_and_extreme_shares_keep_nonzero_marks_and_exact_widths() {
+        for (part, total, pct, marks) in [
+            (1, u64::MAX, "<0.01%", "▏───"),
+            (u64::MAX, u64::MAX, "100.00%", "━━━━"),
+            (0, 0, "0.00%", "────"),
+        ] {
+            let mut line = Line::default();
+            charts::share_bar(&mut line, part, total, 4, 0, &Theme::default());
+            assert_eq!(line.to_string(), marks);
+            assert_eq!(charts::precise_percentage(part, total), pct);
+        }
+    }
+
+    #[test]
     fn top_sessions_keep_local_time_when_the_project_name_is_truncated() {
         let mut snapshot = crate::ui::app::daily_test_snapshot([true; 3]);
         let session = &mut snapshot.sessions[0];
@@ -690,6 +1007,7 @@ mod tests {
             app.filtered_total_tokens(),
             &Theme::default(),
             36,
+            9,
             false,
         );
         let pos = lines
@@ -835,6 +1153,7 @@ mod tests {
                         &mut app,
                         &Theme::default(),
                         1_000_000_000,
+                        false,
                     );
                 })
                 .unwrap();
@@ -862,7 +1181,8 @@ mod tests {
                 u64::MAX,
                 &Theme::default(),
                 width,
-                true,
+                20,
+                false,
             );
             let rows = lines
                 .iter()
@@ -894,7 +1214,7 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, 6)).unwrap();
             let result = terminal
                 .draw(|frame| {
-                    render_models_list(frame, frame.area(), &mut app, &theme, total);
+                    render_models_list(frame, frame.area(), &mut app, &theme, total, false);
                 })
                 .unwrap();
             let body = table::body(result.area);

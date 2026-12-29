@@ -318,6 +318,8 @@ pub struct App {
     // The chart's grouping and ordering depend on the available space.
     // Navigate only the model labels actually drawn in the last frame.
     pub(super) flow_nodes: Vec<(String, Rect)>,
+    // Comparison rows share the model order of flow_nodes.
+    pub(super) flow_comparison: Option<Rect>,
     pub trend_points: Vec<DailyTrendPoint>,
     pub trend_today: NaiveDate,
     pub model_sort: ModelSort,
@@ -388,6 +390,7 @@ impl App {
             selected_model: None,
             flow_focus: None,
             flow_nodes: Vec::new(),
+            flow_comparison: None,
             trend_points: Vec::new(),
             trend_today: Local::now().date_naive(),
             model_sort: ModelSort::Tokens,
@@ -413,6 +416,9 @@ impl App {
     }
     pub fn is_claude_workspace(&self) -> bool {
         self.workspace == Workspace::Claude
+    }
+    pub fn show_claude_guide(&self) -> bool {
+        self.is_claude_workspace() && self.snapshot.sessions.is_empty()
     }
     pub fn claude_session_count(&self) -> usize {
         if self.workspace == Workspace::Claude {
@@ -468,6 +474,7 @@ impl App {
         );
         std::mem::swap(&mut self.flow_focus, &mut self.other_workspace.flow_focus);
         self.flow_nodes.clear();
+        self.flow_comparison = None;
         std::mem::swap(&mut self.model_sort, &mut self.other_workspace.model_sort);
         std::mem::swap(
             &mut self.detail_scroll,

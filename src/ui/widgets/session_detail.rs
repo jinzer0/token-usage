@@ -20,7 +20,7 @@ use ratatui::{
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme, mode: LayoutMode) {
     let focused = app.focus == PaneFocus::Details;
     let inset = if area.width >= 44 { 2 } else { 1 };
-    let top = u16::from(area.height >= 12);
+    let top = u16::from(area.height >= 18);
     let viewport_height = usize::from(area.height.saturating_sub(top + 1));
     let block = Block::default()
         .style(theme.band())
@@ -111,6 +111,16 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme, m
     };
     let paragraph = scrollable_detail(app, lines, inner_width, viewport_height);
     frame.render_widget(paragraph.block(block), area);
+    let spare = viewport_height.saturating_sub(app.detail_total_lines);
+    if app.tab == ViewTab::Sessions && !app.breakdown && spare >= 5 && inner_width >= 46 {
+        let history = Rect::new(
+            area.x + inset,
+            area.bottom() - spare as u16,
+            inner_width,
+            spare as u16 - 1,
+        );
+        render_history(frame, history, app, theme);
+    }
     let status = Rect::new(
         area.x + inset,
         area.bottom().saturating_sub(1),
@@ -138,6 +148,62 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme, m
         status,
     );
     super::render_scroll_indicator(frame, status, app, theme);
+}
+
+/// Use only the rows left after wrapping metadata. Shrinking the terminal
+/// removes this summary before any part of the inspector needs scrolling.
+fn render_history(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    let Some(session) = app.selected_session() else {
+        return;
+    };
+    let mut days = session
+        .daily
+        .iter()
+        .filter_map(|bucket| {
+            let day = bucket.day?;
+            (bucket.record_count > 0 && app.period_filter.matches_day(Some(day), app.trend_today))
+                .then_some((day, &bucket.tokens))
+        })
+        .collect::<Vec<_>>();
+    if days.len() < 2 {
+        return;
+    }
+    days.sort_unstable_by_key(|(day, _)| std::cmp::Reverse(*day));
+    days.truncate(usize::from(area.height - 1));
+    let peak = days
+        .iter()
+        .map(|(_, tokens)| tokens.total_tokens)
+        .max()
+        .unwrap_or(0);
+    let amount_width = format::token_count(peak).len().max(8) + 1;
+    let bar_width = usize::from(area.width) - 12 - amount_width - 12;
+    let mut rows = area.rows();
+    let title = format!(
+        "{:<pad$}{:>12}{:>amount_width$}",
+        "Recent days",
+        "Cache read",
+        "Tokens",
+        pad = bar_width + 12
+    );
+    frame.render_widget(
+        Line::styled(title, theme.column_header()),
+        rows.next().unwrap(),
+    );
+    for ((day, tokens), row) in days.into_iter().zip(rows) {
+        let mut line = Line::styled(format!("{day}  "), theme.primary_text());
+        super::charts::share_bar(&mut line, tokens.total_tokens, peak, bar_width, 0, theme);
+        let rate = format::cache_hit_rate(tokens.cache_read, tokens.input_total)
+            .unwrap_or_else(|| "—".into());
+        line.push_span(Span::styled(format!("{rate:>12}"), theme.muted_text()));
+        line.push_span(Span::styled(
+            format!(
+                "{:>amount_width$}",
+                format::token_count(tokens.total_tokens)
+            ),
+            theme.number(),
+        ));
+        frame.render_widget(line, row);
+    }
 }
 
 struct Inspector<'a> {
@@ -247,10 +313,15 @@ fn detail_lines_with_data(
     if separate_records {
         lines.push(Line::styled(records, theme.muted_text()));
     }
-    lines.push(Line::default());
+    // A sole model covers the session scope. Show its exact values once.
     if breakdown {
-        push_exact_components(&mut lines, tokens, theme);
-        lines.push(Line::default());
+        if let [model] = models {
+            lines.push(Line::styled(
+                format!("Model exact total {}", model.tokens.total_tokens),
+                theme.number(),
+            ));
+        }
+        push_exact_components(&mut lines, tokens, theme, width);
     }
     if let [model] = models {
         let name = format::truncate_ellipsis(&model.model, width.saturating_sub(7));
@@ -262,7 +333,17 @@ fn detail_lines_with_data(
             ),
         ]));
         if let [effort] = model.efforts.as_slice() {
-            lines.push(effort_summary(effort, width, theme));
+            if breakdown {
+                lines.push(Line::styled(
+                    format!("Effort {}", effort_label(&effort.effort)),
+                    theme.muted_text(),
+                ));
+            } else {
+                lines.push(effort_summary(effort, width, theme));
+            }
+        }
+        if breakdown && format::display_width(&model.model) > width.saturating_sub(7) {
+            lines.push(Line::styled(model.model.clone(), theme.muted_text()));
         }
     }
     if let Some(trend) = trend {
@@ -294,12 +375,8 @@ fn detail_lines_with_data(
             ),
         ]));
     }
-    if models.len() > 1 || breakdown {
-        lines.push(Line::default());
-        for (idx, model) in models.iter().enumerate() {
-            if idx > 0 && breakdown {
-                lines.push(Line::raw(""));
-            }
+    if models.len() > 1 {
+        for model in models {
             push_model(
                 &mut lines,
                 model,
@@ -313,15 +390,25 @@ fn detail_lines_with_data(
         && model.efforts.len() > 1
     {
         for effort in &model.efforts {
-            push_effort(
-                &mut lines,
-                &effort.effort,
-                &effort.tokens,
-                model.tokens.total_tokens,
-                theme,
-                false,
-                width,
-            );
+            if breakdown {
+                push_exact_effort(
+                    &mut lines,
+                    effort,
+                    theme,
+                    width,
+                    Some(model.tokens.total_tokens),
+                );
+            } else {
+                push_effort(
+                    &mut lines,
+                    &effort.effort,
+                    &effort.tokens,
+                    model.tokens.total_tokens,
+                    theme,
+                    false,
+                    width,
+                );
+            }
         }
     }
     if models.is_empty() {
@@ -333,11 +420,14 @@ fn detail_lines_with_data(
     lines.push(Line::styled("─".repeat(width), theme.border()));
     let workspace = session.workspace.as_deref().map(format::single_line);
     if let Some(workspace) = &workspace {
+        let short = format::shorten_home(workspace);
+        let path = if format::display_width(&short) + 10 > width {
+            workspace
+        } else {
+            &short
+        };
         lines.push(Line::styled(
-            format::truncate_ellipsis(
-                &format!("Workspace {}", format::shorten_home(workspace)),
-                width,
-            ),
+            format!("Workspace {path}"),
             theme.muted_text(),
         ));
     }
@@ -382,11 +472,6 @@ fn detail_lines_with_data(
     if name_width < format::display_width(&full_name) {
         lines.push(Line::styled(full_name, theme.primary_text()));
     }
-    if let Some(workspace) = &workspace
-        && format::display_width(&format::shorten_home(workspace)) + 10 > width
-    {
-        lines.push(Line::styled(workspace.clone(), theme.muted_text()));
-    }
     lines.push(Line::styled(
         format!("ID {}", format::single_line(&session.key.id.0)),
         theme.muted_text(),
@@ -410,6 +495,10 @@ fn push_mix(lines: &mut Vec<Line<'static>>, tokens: &TokenStats, width: usize, t
         ("New input", tokens.input_total - tokens.cache_read),
         ("Output", tokens.output_total),
     ];
+    if width >= 40 {
+        super::charts::token_mix(lines, &parts, total, width, theme);
+        return;
+    }
     lines.push(super::charts::share_strip(
         parts.iter().map(|p| p.1),
         total,
@@ -539,56 +628,99 @@ fn push_model(
     }
     if breakdown {
         lines.push(Line::styled(
-            format!("  Model exact total {}", model.tokens.total_tokens),
+            if let [effort] = model.efforts.as_slice() {
+                format!(
+                    "  Model exact total {} · Effort {}",
+                    model.tokens.total_tokens,
+                    effort_label(&effort.effort)
+                )
+            } else {
+                format!("  Model exact total {}", model.tokens.total_tokens)
+            },
             theme.number(),
         ));
-        push_exact_components(lines, &model.tokens, theme);
-        for effort in &model.efforts {
-            lines.push(Line::styled(
-                format!(
-                    "  Effort {} exact total {}",
-                    effort_label(&effort.effort),
-                    effort.tokens.total_tokens
-                ),
-                theme.number(),
-            ));
-            push_exact_components(lines, &effort.tokens, theme);
+        push_exact_components(lines, &model.tokens, theme, width);
+        if model.efforts.len() > 1 {
+            for effort in &model.efforts {
+                push_exact_effort(lines, effort, theme, width, None);
+            }
         }
     }
 }
 
-fn push_exact_components(lines: &mut Vec<Line<'static>>, tokens: &TokenStats, theme: &Theme) {
-    for (indent, label, value, style) in [
-        ("  ", "INPUT", tokens.input_total, theme.primary_text()),
-        (
-            "    ",
-            "Uncached",
-            tokens.input_uncached,
-            theme.muted_text(),
-        ),
-        ("    ", "Cache read", tokens.cache_read, theme.muted_text()),
-        (
-            "    ",
-            "Cache write",
-            tokens.cache_write,
-            theme.muted_text(),
-        ),
-        ("  ", "OUTPUT", tokens.output_total, theme.primary_text()),
-    ] {
-        lines.push(Line::styled(format!("{indent}{label} {value}"), style));
-    }
-    lines.push(Line::styled(
+fn push_exact_effort(
+    lines: &mut Vec<Line<'static>>,
+    effort: &EffortStats,
+    theme: &Theme,
+    width: usize,
+    model_total: Option<u64>,
+) {
+    let mut line = Line::styled(
         format!(
-            "  REASONING {}{}",
-            tokens.reasoning_known,
-            if tokens.reasoning_has_unknown {
-                "+ (some unknown)"
-            } else {
-                ""
-            }
+            "  Effort {} exact total {}",
+            effort_label(&effort.effort),
+            effort.tokens.total_tokens
         ),
-        theme.reasoning(),
-    ));
+        theme.number(),
+    );
+    if let Some(total) = model_total {
+        let pct = format::percentage(effort.tokens.total_tokens, total);
+        line.push_span(Span::styled(
+            format::pad_left(&pct, width.saturating_sub(line.width()).max(pct.len() + 1)),
+            theme.percentage(),
+        ));
+    }
+    lines.push(line);
+    push_exact_components(lines, &effort.tokens, theme, width);
+}
+
+fn push_exact_components(
+    lines: &mut Vec<Line<'static>>,
+    tokens: &TokenStats,
+    theme: &Theme,
+    width: usize,
+) {
+    let reason = format!(
+        "REASONING {}{}",
+        tokens.reasoning_known,
+        if tokens.reasoning_has_unknown {
+            "+ (some unknown)"
+        } else {
+            ""
+        }
+    );
+    for (left, right, style, right_style) in [
+        (
+            format!("INPUT {}", tokens.input_total),
+            format!("OUTPUT {}", tokens.output_total),
+            theme.primary_text(),
+            theme.primary_text(),
+        ),
+        (
+            format!("Cache read {}", tokens.cache_read),
+            format!("Cache write {}", tokens.cache_write),
+            theme.muted_text(),
+            theme.muted_text(),
+        ),
+        (
+            format!("Uncached {}", tokens.input_uncached),
+            reason,
+            theme.muted_text(),
+            theme.reasoning(),
+        ),
+    ] {
+        let mut line = Line::styled(left, style);
+        if line.width() + right.len() + 2 <= width {
+            line.push_span(Span::styled(
+                format::pad_left(&right, width - line.width()),
+                right_style,
+            ));
+            lines.push(line);
+        } else {
+            lines.push(line);
+            lines.push(Line::styled(right, right_style));
+        }
+    }
 }
 
 fn push_effort(
@@ -672,6 +804,40 @@ mod tests {
                 .contains("100%  reasoning 4611686018.43B")
         );
         assert!(lines[2].to_string().contains("in 9223372036.85B"));
+    }
+
+    #[test]
+    fn inspector_deduplicates_a_single_model_and_keeps_precise_mix() {
+        let snapshot = crate::ui::app::daily_test_snapshot([false, true, false]);
+        let lines = detail_lines(
+            &snapshot.sessions[0],
+            DetailScope::All,
+            None,
+            Inspector {
+                theme: &Theme::default(),
+                breakdown: true,
+                trend: None,
+                usage: 300,
+                width: 56,
+            },
+        );
+        let text = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(text.matches("INPUT 200").count(), 1);
+        assert_eq!(text.matches("day-new").count(), 1);
+        assert_eq!(text.matches("REASONING 20+ (some unknown)").count(), 1);
+        assert!(
+            text.contains("3.33%") && text.contains("63.33%") && text.contains("33.33%"),
+            "{text}"
+        );
+        assert!(
+            lines.iter().all(|l| l.width() <= 56 && l.width() > 0),
+            "{text}"
+        );
+        assert!(text.ends_with("ID daily-session"));
     }
 
     #[test]

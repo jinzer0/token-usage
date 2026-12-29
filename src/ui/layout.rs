@@ -1,4 +1,4 @@
-use super::app::ViewTab;
+use super::app::{App, ViewTab};
 use ratatui::layout::{Constraint, Layout, Rect};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -15,6 +15,9 @@ pub struct AppLayout {
     pub header: Rect,
     pub dates: Option<Rect>,
     pub sessions: Option<Rect>,
+    pub comparison: Option<Rect>,
+    pub projects: Option<Rect>,
+    pub adaptive_models: bool,
     pub chart: Option<Rect>,
     pub models: Option<Rect>,
     pub detail: Rect,
@@ -47,22 +50,16 @@ pub fn calculate(area: Rect, tab: ViewTab) -> AppLayout {
         _ => mode_for(area.width, area.height),
     };
     let [main, footer] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
-    // Spend rows on the overview only when the table retains useful height.
-    let header_height = match (tab, area.width, area.height) {
-        (ViewTab::Sessions, 100.., 24..) => 9,
-        (ViewTab::Sessions, 100.., 23..) => 8,
-        (ViewTab::Sessions, 80.., 19..) => 5,
-        (_, 80.., 19..) => 4,
-        _ => 2,
-    };
-    let [header, body] =
-        Layout::vertical([Constraint::Length(header_height), Constraint::Min(0)]).areas(main);
+    let [header, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(main);
     let mut layout = AppLayout {
         mode,
         header,
         footer,
         dates: None,
         sessions: None,
+        comparison: None,
+        projects: None,
+        adaptive_models: false,
         chart: None,
         models: None,
         detail: body,
@@ -96,7 +93,7 @@ pub fn calculate(area: Rect, tab: ViewTab) -> AppLayout {
         ViewTab::Sessions | ViewTab::Dates => {
             let panels = if tab == ViewTab::Dates {
                 let height = match (area.width, area.height) {
-                    (110.., 26..) => 11,
+                    (110.., 26..) => (area.height / 3).clamp(11, 16),
                     (110.., 24..) => 10,
                     _ => (body.height / 3).clamp(5, 9),
                 };
@@ -113,6 +110,57 @@ pub fn calculate(area: Rect, tab: ViewTab) -> AppLayout {
         }
     }
     layout
+}
+
+/// Recompute the same data-dependent panel bounds for painting and pointer events.
+pub fn for_app(area: Rect, app: &App) -> AppLayout {
+    let mut layout = calculate(area, app.tab);
+    if app.treemap || matches!(layout.mode, LayoutMode::TooSmall | LayoutMode::Narrow) {
+        return layout;
+    }
+    if app.tab == ViewTab::Models && area.width >= 110 && area.height >= 22 {
+        let body = Rect::new(area.x, layout.header.bottom(), area.width, area.height - 3);
+        let [left, detail] = split_inspector(body);
+        let count = u16::try_from(app.model_rows.len())
+            .unwrap_or(u16::MAX)
+            .max(1);
+        let available = left.height - 8;
+        let rows = if count <= (available - 2) / 2 {
+            count * 2 + 2
+        } else {
+            count.saturating_add(2).min(available)
+        };
+        let [models, chart] = split_rows(left, rows);
+        layout.adaptive_models = true;
+        layout.models = Some(models);
+        layout.chart = Some(chart);
+        layout.detail = detail;
+    } else if let Some(left) = layout.sessions {
+        let count = u16::try_from(app.filtered_sessions.len()).unwrap_or(u16::MAX);
+        let rows = count.saturating_add(2);
+        if count > 0
+            && app.tab == ViewTab::Sessions
+            && left.width >= 50
+            && left.height >= rows.saturating_add(5)
+        {
+            let [sessions, projects] = split_rows(left, rows);
+            layout.sessions = Some(sessions);
+            layout.projects = Some(projects);
+        } else if app.tab == ViewTab::Dates
+            && !app.visible_dates.is_empty()
+            && left.width >= 60
+            && left.height >= rows.max(3).saturating_add(6)
+        {
+            let [sessions, comparison] = split_rows(left, rows.max(3));
+            layout.sessions = Some(sessions);
+            layout.comparison = Some(comparison);
+        }
+    }
+    layout
+}
+
+fn split_rows(area: Rect, height: u16) -> [Rect; 2] {
+    Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(area)
 }
 
 /// Keep at least 40 columns for inspection at the two-pane breakpoint.
@@ -190,18 +238,18 @@ mod tests {
 
     #[test]
     fn navigation_and_inspector_use_the_same_grid_across_views() {
-        for (w, h, rows) in [
-            (80, 16, 2),
-            (80, 19, 5),
-            (99, 23, 5),
-            (100, 23, 8),
-            (112, 24, 9),
-            (112, 26, 9),
-            (160, 48, 9),
+        for (w, h) in [
+            (80, 16),
+            (80, 19),
+            (99, 23),
+            (100, 23),
+            (112, 24),
+            (112, 26),
+            (160, 48),
         ] {
             let area = Rect::new(1, 2, w, h);
             let sessions = calculate(area, ViewTab::Sessions);
-            assert_eq!(sessions.header.height, rows);
+            assert_eq!(sessions.header.height, 2);
             if w == 112 {
                 assert_eq!(sessions.sessions.unwrap().width, 67);
             }

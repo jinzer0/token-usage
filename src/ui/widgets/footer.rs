@@ -38,6 +38,12 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
                 &[("r", "reload"), GLOBAL[0], GLOBAL[1]]
             },
         )
+    } else if app.show_claude_guide() {
+        frame.render_widget(
+            Line::styled("  4 next view   r reload   q quit", theme.muted_text()),
+            area,
+        );
+        return;
     } else if !app.tab.is_dashboard()
         && app.search.mode == SearchMode::Confirmed
         && !app.search.query.is_empty()
