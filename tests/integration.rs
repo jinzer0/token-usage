@@ -685,6 +685,7 @@ fn opencode_default_path_uses_platform_home_without_environment() {
 // output total, known reasoning. Equality includes the unknown-reasoning flag.
 fn daily_tokens(values: [u64; 7], unknown: bool) -> TokenStats {
     TokenStats {
+        cache_input_inconsistent: false,
         total_tokens: values[0],
         input_total: values[1],
         input_uncached: values[2],

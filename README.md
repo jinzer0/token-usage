@@ -1,6 +1,8 @@
 # token-usage
 
-로컬에 저장된 Codex·GJC 세션 로그와 OpenCode SQLite 데이터베이스를 읽어 세션별/기간별 토큰 사용량을 집계하는 CLI 도구입니다.
+로컬에 저장된 Codex·GJC·Claude Code 세션 로그와 OpenCode SQLite 데이터베이스를 읽어 세션별·기간별 토큰 사용량을 집계하는 CLI·TUI 도구입니다.
+
+[MIT License](LICENSE) · [출처 및 제3자 라이선스](#출처-및-제3자-라이선스)
 
 ## Quick Install
 
@@ -35,8 +37,8 @@ token-usage update
 # 설치 없이 새 버전 여부만 확인
 token-usage update --check
 
-# 특정 버전으로 설치 (예: v0.12.0 또는 0.12.0)
-token-usage update 0.12.0
+# 특정 버전으로 설치 (예: v0.13.0 또는 0.13.0)
+token-usage update 0.13.0
 
 # 이미 같은 버전이어도 강제 재설치
 token-usage update --force
@@ -53,8 +55,8 @@ GitHub API 요청 제한에 걸리면 `GITHUB_TOKEN`(또는 `GH_TOKEN`) 환경 �
 예:
 
 ```bash
-curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.12.0/token-usage-v0.12.0-aarch64-apple-darwin.tar.gz
-tar -xzf token-usage-v0.12.0-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/jinzer0/token-usage/releases/download/v0.13.0/token-usage-v0.13.0-aarch64-apple-darwin.tar.gz
+tar -xzf token-usage-v0.13.0-aarch64-apple-darwin.tar.gz
 mkdir -p ~/.local/bin
 mv token-usage ~/.local/bin/
 token-usage --version
@@ -296,7 +298,7 @@ date         total       input       output      reasoning   records
 
 `sessions`는 총 토큰 수 내림차순으로 정렬됩니다. 각 세션의 `last_used_at`는 기간 필터 적용 전 유효한 사용 기록의 마지막 시각이며, 시각이 없으면 `null`입니다. 날짜별 인덱스는 TUI 내부 데이터로 JSON에 중복 저장하지 않습니다.
 
-집계는 tokscale의 날짜·세션 accumulator 구조를 기반으로 이식했습니다. 참조 revision은 `d4d1c751856e25913bce97bfbd7b254308863239`이며 출처와 MIT 전문은 `THIRD_PARTY_NOTICES`에 있습니다. 원형의 signed/포화 합산 대신 명시적 `u64` 합계와 checked 오류 처리를 사용하고, 모델·추론 강도·캐시·추론 미상 정보를 보존합니다. 합계 overflow는 어느 소스를 선택하든 오류로 보고하며 부분 snapshot을 출력하지 않습니다.
+날짜·세션 집계는 [Tokscale에서 이식한 코드](#출처-및-제3자-라이선스)를 사용합니다. 명시적 `u64` 합계와 checked 오류 처리를 사용하고, 모델·추론 강도·캐시·추론 미상 정보를 보존합니다. 합계 overflow는 어느 소스를 선택하든 오류로 보고하며 부분 snapshot을 출력하지 않습니다.
 
 Codex의 `session_meta`/`turn_context`/`event_msg.token_count` 원시 로그를 읽고, 같은 누적 사용량이 반복되는 알림은 다시 더하지 않습니다. GJC의 원시 `input`은 캐시와 별개이므로 입력 총량에는 `cacheRead`와 `cacheWrite`를 포함합니다. 추론 토큰을 출력에 다시 더하지 않으며 명시된 총량은 별도로 보존합니다.
 
@@ -323,9 +325,9 @@ Models는 110열 × 22행부터 왼쪽에 순위와 일별 그래프를 쌓고 �
 
 Sessions에서 `t`를 누르면 표 대신 세션 트리맵이 표시됩니다. Models에서는 같은 키로 트리맵을 확대하거나 표로 돌아갑니다. 타일 면적은 검색 결과의 토큰 사용량에 비례합니다. 타일과 범례에서 같은 번호가 같은 항목을 가리킵니다. 이름이나 수치가 들어가지 않는 작은 타일은 범례에서 확인하세요. 타일이나 범례를 클릭하면 상세 패널이 바뀝니다. 타일이 많으면 일부는 `Other`로 묶습니다. 전체 항목과 토큰 수가 0인 항목은 표에서 확인할 수 있습니다.
 
-Sessions의 막대 높이와 Models 목록의 히트맵 색은 각각 검색 결과 전체의 최근 7일 중 가장 큰 셀을 기준으로 합니다. Models 상세의 색 농도는 선택한 모델의 일별 최댓값을 기준으로 합니다. 전체 기간에서는 마지막 사용일, 기간 필터가 있으면 오늘이 마지막 칸입니다. 캐시 읽기 비율은 전체 입력 토큰 중 캐시에서 읽은 비중입니다.
+Sessions의 막대 높이와 Models 목록의 히트맵 색은 각각 검색 결과 전체의 최근 7일 중 가장 큰 셀을 기준으로 합니다. Models 상세의 색 농도는 선택한 모델의 일별 최댓값을 기준으로 합니다. 전체 기간에서는 마지막 사용일, 기간 필터가 있으면 오늘이 마지막 칸입니다. 캐시 읽기 비율은 전체 입력 토큰 중 캐시에서 읽은 비중입니다. 원본 기록에서 캐시 읽기와 미캐시 입력의 합이 입력 총량을 초과하면, 해당 기록을 포함하는 범위의 캐시 비율은 표시하지 않습니다. 원본 토큰 수와 JSON 필드는 유지합니다.
 
-Overview와 Flow에는 클라이언트·기간 필터가 적용됩니다. 목록 검색과 날짜 고정은 이 두 화면의 총량에 영향을 주지 않습니다. Flow에서는 작은 모델들을 `Other`로 묶고, 입력과 출력의 합계가 보고된 총량과 다르거나 캐시 읽기가 입력량을 넘는 경우 해당 사용량을 `Unknown`으로 표시합니다.
+Overview와 Flow에는 클라이언트·기간 필터가 적용됩니다. 목록 검색과 날짜 고정은 이 두 화면의 총량에 영향을 주지 않습니다. Flow에서는 작은 모델들을 `Other`로 묶습니다. 입력과 출력의 합계가 보고된 총량과 다르거나 위의 캐시 검증을 통과하지 못한 경우, 해당 사용량은 `Unknown`으로 표시합니다.
 
 Flow는 한 글자에 2×4개의 점을 배치하는 점자 문자로 그립니다. 왼쪽 경로는 클라이언트별로, 오른쪽 경로는 모델별로 색을 구분합니다. 사용량이 큰 경로끼리의 교차를 우선 줄이도록 모델 순서를 정합니다. `j/k`, 방향키, 마우스 휠로 모델을 선택하거나 모델 이름을 클릭하면 양쪽 경로가 함께 강조됩니다. `Esc` 또는 같은 모델을 다시 클릭하면 강조를 해제합니다. 공간이 충분하면 아래에 모델별 점유율과 캐시 읽기 비율, 미캐시 입력, 캐시 쓰기, 출력, 추론 토큰이 표시됩니다. 이 표에서도 행을 클릭해 경로를 선택할 수 있습니다.
 
@@ -393,6 +395,13 @@ cargo test
 
 - `.github/workflows/ci.yml`: PR/main push에서 Linux x86_64와 ARM64 각각 fmt, clippy, test 실행
 - `.github/workflows/release.yml`: `v*` tag push 시 release archive와 `SHA256SUMS` 생성
+
+### 0.13.0 변경 사항
+
+- 프로젝트에 MIT 라이선스를 적용했습니다. 배포 파일에는 프로젝트 `LICENSE`와 Tokscale의 원본 MIT 고지를 담은 `THIRD_PARTY_NOTICES`가 함께 들어갑니다.
+- 집계할 때 같은 모델명을 공유하고 루트 세션 정보를 한 번만 복사하도록 개선했습니다.
+- 캐시 수치가 잘못된 기록이 섞이면 TUI에서 해당 범위의 캐시 비율을 숨깁니다. 원본 토큰 수와 CLI JSON 형식은 유지됩니다.
+- Rust에서 `TokenStats`를 직접 생성하는 경우 새 필드 `cache_input_inconsistent`를 지정하거나 `..Default::default()`를 사용하세요.
 
 ### 0.12.0 변경 사항
 
@@ -474,10 +483,20 @@ token-usage-vX.Y.Z-x86_64-apple-darwin.tar.gz
 token-usage-vX.Y.Z-x86_64-pc-windows-msvc.zip
 ```
 
-모든 archive에는 binary, README와 `THIRD_PARTY_NOTICES`가 포함됩니다. `LICENSE` 파일이 있으면 함께 포함됩니다.
+모든 배포 압축 파일에 실행 파일, `README.md`, [LICENSE](LICENSE), [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)가 포함됩니다.
 
 ## 제한 사항
 
 - 토큰 집계는 로컬 JSONL 로그와 OpenCode SQLite만 읽습니다. 원격 API나 계정 사용량 페이지는 조회하지 않습니다(`token-usage update` 실행 시에만 GitHub Releases API를 조회합니다).
 - 로그 포맷이 바뀐 경우 일부 레코드는 diagnostic warning과 함께 건너뜁니다.
 - Codex cumulative counter는 증가분으로 계산하며, stale/reset으로 보이는 값은 중복 방지를 위해 skip합니다.
+
+## 출처 및 제3자 라이선스
+
+`token-usage`는 [MIT 라이선스](LICENSE)로 배포합니다. 저작권은 Kim Jin-Yeong과 token-usage 기여자에게 있습니다.
+
+### Tokscale
+
+날짜별·세션별 토큰을 집계하는 [로컬 코드](src/aggregate/tokscale.rs)는 [Junho Yeo의 Tokscale](https://github.com/junhoyeo/tokscale)에서 [원본 집계기](https://github.com/junhoyeo/tokscale/blob/d4d1c751856e25913bce97bfbd7b254308863239/crates/tokscale-core/src/aggregator.rs)를 이식해 구현했습니다. 원본의 저작권 표기 `Copyright (c) 2025 Junho Yeo`와 MIT 라이선스 전문은 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)에 보존합니다.
+
+[후속 변경 검토 기준](https://github.com/junhoyeo/tokscale/blob/c9a2fe2c18da4ca380149ae19d67a7f08d594fb6/crates/tokscale-core/src/aggregator.rs)에서 반복 문자열 공유와 캐시 수치 검증 방식을 참고했습니다. [집계 설계 문서](docs/adr/0001-tokscale-aggregation.md)에 원본과의 차이 및 적용 범위를 기록했습니다.

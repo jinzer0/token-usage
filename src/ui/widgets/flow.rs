@@ -57,7 +57,7 @@ impl Mix {
         }] = t.total_tokens;
         // Writes can already be in input, and reasoning is part of output.
         // Never assign a discrepancy to a category we can't substantiate.
-        row.kinds = if t.cache_read <= t.input_total
+        row.kinds = if t.valid_cache_input()
             && t.input_total.checked_add(t.output_total) == Some(t.total_tokens)
         {
             row.uncached = t.input_uncached;
@@ -563,6 +563,15 @@ mod tests {
             screen(&mut app, 80, h, false);
             assert_eq!(app.flow_nodes.len(), 6, "height {h}");
         }
+    }
+
+    #[test]
+    fn inconsistent_cache_stays_unknown_even_when_merged_totals_look_valid() {
+        let mut row = session(Client::Codex, "mixed", 100, true);
+        row.models[0].tokens.cache_input_inconsistent = true;
+        let mut app = app(vec![row]);
+        assert_eq!(Flow::collect(&app, 9).sum.kinds, [0, 0, 0, 100]);
+        assert!(screen(&mut app, 80, 13, false).contains("Unknown"));
     }
 
     #[test]

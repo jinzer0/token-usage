@@ -479,6 +479,7 @@ mod tests {
                 model: "same-model".into(),
                 reasoning_effort: Some(effort),
                 tokens: TokenStats {
+                    cache_input_inconsistent: false,
                     total_tokens: total,
                     input_total: 9_000_000_030,
                     input_uncached: 29,
@@ -955,6 +956,7 @@ mod tests {
             model: "claude-opus-4-6".into(),
             reasoning_effort: None,
             tokens: TokenStats {
+                cache_input_inconsistent: false,
                 input_uncached: 100,
                 cache_read: 500,
                 cache_write: 200,

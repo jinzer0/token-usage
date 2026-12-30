@@ -220,7 +220,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: &Theme) {
         };
         let cache = tokens
             .as_ref()
-            .filter(|t| t.input_total > 0 && t.cache_read <= t.input_total);
+            .filter(|t| t.input_total > 0 && t.valid_cache_input());
         let amount = tokens.as_ref().map(|t| t.total_tokens);
         Row::new(cols.iter().map(|&(col, w)| {
             match col {

@@ -1084,6 +1084,7 @@ fn compute_token_stats(
         .context("token normalization overflow in input_total + output_total")?;
     let total_tokens = explicit_total.unwrap_or(component_total);
     Ok(TokenStats {
+        cache_input_inconsistent: cache_read > input_total,
         input_uncached: input_total.saturating_sub(cache_read),
         input_total,
         cache_read,

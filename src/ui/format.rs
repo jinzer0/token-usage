@@ -164,12 +164,15 @@ pub fn relative_time(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
-pub fn cache_hit_rate(cache_read: u64, input_total: u64) -> Option<String> {
-    if input_total == 0 {
-        None
-    } else {
-        Some(percentage(cache_read.min(input_total), input_total))
+pub fn cache_rate(tokens: &crate::domain::TokenStats) -> Option<String> {
+    if !tokens.valid_cache_input() {
+        return None;
     }
+    cache_hit_rate(tokens.cache_read, tokens.input_total)
+}
+
+pub fn cache_hit_rate(cache_read: u64, input_total: u64) -> Option<String> {
+    (input_total > 0 && cache_read <= input_total).then(|| percentage(cache_read, input_total))
 }
 
 pub fn shorten_home(path: &str) -> String {
@@ -339,7 +342,7 @@ mod tests {
         assert_eq!(cache_hit_rate(50, 0), None);
         assert_eq!(cache_hit_rate(0, 100), Some("0%".into()));
         assert_eq!(cache_hit_rate(81, 100), Some("81%".into()));
-        assert_eq!(cache_hit_rate(150, 100), Some("100%".into()));
+        assert_eq!(cache_hit_rate(150, 100), None);
         assert_eq!(cache_hit_rate(5, 1000), Some("0.5%".into()));
     }
 

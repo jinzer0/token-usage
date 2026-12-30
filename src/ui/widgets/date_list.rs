@@ -225,7 +225,9 @@ fn calendar_date_at(app: &App, calendar: Rect, point: Position) -> Option<usize>
 
 // Cache writes are included in new input. Reasoning is already part of output.
 fn breakdown(tokens: &TokenStats) -> Option<[u64; 3]> {
-    if tokens.input_total.checked_add(tokens.output_total)? != tokens.total_tokens {
+    if !tokens.valid_cache_input()
+        || tokens.input_total.checked_add(tokens.output_total)? != tokens.total_tokens
+    {
         return None;
     }
     Some([

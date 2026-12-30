@@ -320,7 +320,7 @@ fn tile_metrics(app: &App, pos: usize, width: usize) -> (String, Option<String>)
         )
     };
     let rate = tokens
-        .filter(|t| t.input_total > 0 && t.cache_read <= t.input_total)
+        .filter(|t| t.input_total > 0 && t.valid_cache_input())
         .map_or_else(
             || "—".into(),
             |t| format::percentage(t.cache_read, t.input_total),

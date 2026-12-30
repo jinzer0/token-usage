@@ -548,6 +548,7 @@ impl ClaudeUsage {
             .context("claude token overflow in total_tokens")?;
 
         Ok(TokenStats {
+            cache_input_inconsistent: false,
             input_uncached,
             input_total,
             cache_read,

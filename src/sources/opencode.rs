@@ -395,6 +395,7 @@ fn normalize_usage(usage: &[Option<String>; 5]) -> Result<TokenStats> {
         .checked_add(output_total)
         .context("OpenCode total token sum overflow")?;
     Ok(TokenStats {
+        cache_input_inconsistent: false,
         input_uncached: input,
         input_total,
         cache_read,

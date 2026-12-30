@@ -79,10 +79,22 @@ pub struct TokenStats {
     pub output_total: u64,
     pub reasoning_known: u64,
     pub reasoning_has_unknown: bool,
+    /// A constituent had impossible cache counters. Preserve the raw totals
+    /// and the existing JSON shape, but never infer a hit rate from them.
+    #[serde(skip)]
+    pub cache_input_inconsistent: bool,
     pub total_tokens: u64,
 }
 
 impl TokenStats {
+    // Cache writes may already be included in uncached input, depending on
+    // the source. Reads and uncached input must always be disjoint.
+    pub fn valid_cache_input(&self) -> bool {
+        !self.cache_input_inconsistent
+            && u128::from(self.cache_read) + u128::from(self.input_uncached)
+                <= u128::from(self.input_total)
+    }
+
     pub fn checked_add_assign(&mut self, rhs: &Self) -> anyhow::Result<()> {
         fn add(field: &str, left: u64, right: u64) -> anyhow::Result<u64> {
             left.checked_add(right).ok_or_else(|| {
@@ -97,6 +109,7 @@ impl TokenStats {
             output_total: add("output_total", self.output_total, rhs.output_total)?,
             reasoning_known: add("reasoning_known", self.reasoning_known, rhs.reasoning_known)?,
             reasoning_has_unknown: self.reasoning_has_unknown | rhs.reasoning_has_unknown,
+            cache_input_inconsistent: !self.valid_cache_input() || !rhs.valid_cache_input(),
             total_tokens: add("total_tokens", self.total_tokens, rhs.total_tokens)?,
         };
         *self = next;
@@ -127,6 +140,7 @@ mod tests {
     fn checked_add_is_atomic_for_every_numeric_field() {
         for field in 0..7 {
             let mut sum = TokenStats {
+                cache_input_inconsistent: false,
                 input_uncached: 4,
                 input_total: 5,
                 cache_read: 6,
@@ -148,6 +162,7 @@ mod tests {
             *fields.into_iter().nth(field).unwrap() = u64::MAX;
             let before = sum.clone();
             let rhs = TokenStats {
+                cache_input_inconsistent: false,
                 input_uncached: 1,
                 input_total: 1,
                 cache_read: 1,

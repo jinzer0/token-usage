@@ -67,7 +67,7 @@ fn summarize(app: &App, days: &[NaiveDate]) -> (BTreeMap<Client, Usage>, Vec<Pro
             ..Usage::default()
         });
         usage.sessions += 1;
-        usage.invalid_cache |= !super::projects::valid_cache(&tokens);
+        usage.invalid_cache |= !tokens.valid_cache_input();
         usage.total = usage.total.saturating_add(tokens.total_tokens);
         usage.input = usage.input.saturating_add(tokens.input_total);
         usage.cache = usage.cache.saturating_add(tokens.cache_read);

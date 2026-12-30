@@ -191,6 +191,7 @@ pub(super) fn mix(
     let t = &row.tokens;
     let total = t.total_tokens;
     if total == 0
+        || !t.valid_cache_input()
         || t.input_total.checked_add(t.output_total) != Some(total)
         || t.input_uncached
             .checked_add(t.cache_read)

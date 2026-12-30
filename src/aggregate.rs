@@ -134,6 +134,7 @@ pub fn aggregate_with_options(
         "warnings",
     )?;
     let mut by_session: BTreeMap<SessionKey, tokscale::SessionAccumulator> = BTreeMap::new();
+    let mut model_names = tokscale::ModelNames::default();
     let mut timeline: BTreeMap<DateTime<Utc>, TimeBucket> = BTreeMap::new();
     let mut periods = PeriodUsage::default();
     let now = Local::now();
@@ -150,14 +151,17 @@ pub fn aggregate_with_options(
     for result in results {
         merge_source_counts(&mut source_counts, &result)?;
         diagnostics.extend(result.diagnostics);
-        for mut record in result.records {
-            if let Some(root) = roots.get(&record.session_key) {
-                record.session_key = root.clone();
-                record.session_name = graph[root].name.clone();
-                record.workspace = graph[root].workspace.clone();
-                record.parent_session_key = None;
-            }
-            let session = by_session.entry(record.session_key.clone()).or_default();
+        for record in result.records {
+            let root = roots.get(&record.session_key);
+            let key = root.unwrap_or(&record.session_key);
+            // Clone the key and resolved metadata only once per session, even
+            // when thousands of child messages are attributed to the same root.
+            let session = match by_session.get_mut(key) {
+                Some(session) => session,
+                None => by_session.entry(key.clone()).or_insert_with(|| {
+                    tokscale::SessionAccumulator::new(root.map(|root| &graph[root]))
+                }),
+            };
             session.observe_timestamp(record.started_at);
             match options.time_selection.contains(record.started_at) {
                 TimeMatch::Included => {}
@@ -215,10 +219,13 @@ pub fn aggregate_with_options(
                         .context("thirty-day period")?;
                 }
             }
-            session.add_message(&record)?;
+            session
+                .add_message(&record, &mut model_names)
+                .with_context(|| format!("session {}", key.qualified()))?;
         }
     }
 
+    drop(model_names);
     let mut sessions = by_session
         .into_iter()
         .map(|(key, accumulator)| accumulator.finish(key))
@@ -275,18 +282,17 @@ pub fn aggregate_with_options(
 }
 
 fn aggregate_models(sessions: &[SessionStats]) -> Result<Vec<ModelTotalStats>> {
-    let mut by_model: BTreeMap<String, ModelTotalStats> = BTreeMap::new();
+    let mut by_model: BTreeMap<&str, ModelTotalStats> = BTreeMap::new();
     for session in sessions {
         for model_stat in &session.models {
-            let entry =
-                by_model
-                    .entry(model_stat.model.clone())
-                    .or_insert_with(|| ModelTotalStats {
-                        model: model_stat.model.clone(),
-                        tokens: TokenStats::default(),
-                        record_count: 0,
-                        session_count: 0,
-                    });
+            let entry = by_model
+                .entry(model_stat.model.as_str())
+                .or_insert_with(|| ModelTotalStats {
+                    model: model_stat.model.clone(),
+                    tokens: TokenStats::default(),
+                    record_count: 0,
+                    session_count: 0,
+                });
             entry
                 .tokens
                 .checked_add_assign(&model_stat.tokens)
@@ -317,7 +323,7 @@ fn rollup_client(client: Client) -> bool {
 }
 
 fn collect_sessions(results: &[ParseResult]) -> BTreeMap<SessionKey, SessionMetadata> {
-    let mut graph = BTreeMap::<SessionKey, SessionMetadata>::new();
+    let mut graph = BTreeMap::<&SessionKey, SessionMetadata>::new();
     // Complete metadata titles first, so earlier usage cannot hide late patches.
     let mut metadata = results
         .iter()
@@ -335,9 +341,7 @@ fn collect_sessions(results: &[ParseResult]) -> BTreeMap<SessionKey, SessionMeta
         if !rollup_client(item.key.client) {
             continue;
         }
-        let entry = graph
-            .entry(item.key.clone())
-            .or_insert_with(|| item.clone());
+        let entry = graph.entry(&item.key).or_insert_with(|| item.clone());
         if entry.name.is_none() {
             entry.name = item.name.clone();
         }
@@ -348,7 +352,11 @@ fn collect_sessions(results: &[ParseResult]) -> BTreeMap<SessionKey, SessionMeta
             entry.add_parent(parent.clone(), path.clone(), *line);
         }
     }
-    let mut records = results.iter().flat_map(|r| &r.records).collect::<Vec<_>>();
+    let mut records = results
+        .iter()
+        .flat_map(|r| &r.records)
+        .filter(|r| rollup_client(r.session_key.client))
+        .collect::<Vec<_>>();
     records.sort_by(|a, b| {
         (&a.source_path, a.source_line, &a.session_name, &a.workspace).cmp(&(
             &b.source_path,
@@ -358,11 +366,8 @@ fn collect_sessions(results: &[ParseResult]) -> BTreeMap<SessionKey, SessionMeta
         ))
     });
     for record in records {
-        if !rollup_client(record.session_key.client) {
-            continue;
-        }
         let entry = graph
-            .entry(record.session_key.clone())
+            .entry(&record.session_key)
             .or_insert_with(|| SessionMetadata {
                 key: record.session_key.clone(),
                 parent_candidates: BTreeMap::new(),
@@ -386,6 +391,9 @@ fn collect_sessions(results: &[ParseResult]) -> BTreeMap<SessionKey, SessionMeta
         }
     }
     graph
+        .into_iter()
+        .map(|(key, item)| (key.clone(), item))
+        .collect()
 }
 
 fn resolve_roots(
@@ -821,6 +829,90 @@ mod tests {
     }
 
     #[test]
+    fn inconsistent_cache_survives_day_and_session_merges_but_respects_time_filters() {
+        let last = Utc::now();
+        let first = last - Duration::days(2);
+        // The second record's separate cache writes leave room for the first
+        // record's excess reads to disappear in a totals-only check.
+        let bad = fixture_record(
+            Client::Claude,
+            "same",
+            Some(first),
+            TokenStats {
+                input_total: 5,
+                cache_read: 8,
+                total_tokens: 5,
+                ..Default::default()
+            },
+        );
+        let good = fixture_record(
+            Client::Claude,
+            "same",
+            Some(last),
+            TokenStats {
+                input_total: 20,
+                input_uncached: 10,
+                cache_write: 10,
+                total_tokens: 20,
+                ..Default::default()
+            },
+        );
+        let data = fixture(vec![bad, good]);
+        let snapshot = aggregate_with_options(
+            vec![data.clone()],
+            &AggregateOptions {
+                group_by: Some(GroupBy::Day),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let session = &snapshot.sessions[0];
+        for tokens in [
+            &snapshot.totals,
+            &snapshot.models[0].tokens,
+            &session.tokens,
+            &session.models[0].tokens,
+            &session.models[0].efforts[0].tokens,
+            &snapshot.periods.seven_days,
+        ] {
+            assert_eq!(
+                (
+                    tokens.total_tokens,
+                    tokens.input_total,
+                    tokens.cache_read,
+                    tokens.input_uncached
+                ),
+                (25, 25, 8, 10)
+            );
+            assert!(!tokens.valid_cache_input());
+        }
+        assert!(session.daily[0].tokens.valid_cache_input());
+        assert!(!session.daily[1].tokens.valid_cache_input());
+        assert!(!snapshot.timeline[0].tokens.valid_cache_input());
+        assert!(snapshot.timeline[1].tokens.valid_cache_input());
+        assert!(
+            !serde_json::to_value(&snapshot.totals)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("cache_input_inconsistent")
+        );
+        let recent = aggregate_with_options(
+            vec![data],
+            &AggregateOptions {
+                time_selection: TimeSelection {
+                    since: Some(last),
+                    until: None,
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(recent.totals.total_tokens, 20);
+        assert!(recent.totals.valid_cache_input());
+    }
+
+    #[test]
     fn all_clients_accept_max_and_reject_max_plus_one_in_every_field() {
         for client in [Client::Codex, Client::Gjc, Client::OpenCode] {
             for field in 0..7 {
@@ -1025,6 +1117,7 @@ mod tests {
                 model: "timezone-model".into(),
                 reasoning_effort: None,
                 tokens: TokenStats {
+                    cache_input_inconsistent: false,
                     total_tokens: 10,
                     input_total: 8,
                     input_uncached: 4,
@@ -1045,6 +1138,7 @@ mod tests {
             assert_eq!(
                 bucket.tokens,
                 TokenStats {
+                    cache_input_inconsistent: false,
                     total_tokens: count * 10,
                     input_total: count * 8,
                     input_uncached: count * 4,
@@ -1100,6 +1194,7 @@ mod tests {
             "s1",
             None,
             TokenStats {
+                cache_input_inconsistent: false,
                 input_uncached: 50,
                 input_total: 70,
                 cache_read: 15,
@@ -1118,6 +1213,7 @@ mod tests {
             "s1",
             None,
             TokenStats {
+                cache_input_inconsistent: false,
                 input_uncached: 20,
                 input_total: 25,
                 cache_read: 5,
@@ -1163,6 +1259,7 @@ mod tests {
         assert_eq!(
             gpt5.tokens,
             TokenStats {
+                cache_input_inconsistent: false,
                 input_uncached: 70,
                 input_total: 95,
                 cache_read: 20,

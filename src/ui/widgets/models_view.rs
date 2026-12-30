@@ -664,13 +664,7 @@ fn model_detail_lines(
     if adaptive {
         adaptive::mix(&mut lines, row, theme, width);
     }
-    let cache_denom = row.tokens.input_total.max(
-        row.tokens
-            .input_uncached
-            .saturating_add(row.tokens.cache_read),
-    );
-    let cache_hit =
-        format::cache_hit_rate(row.tokens.cache_read, cache_denom).unwrap_or_else(|| "0%".into());
+    let cache_hit = format::cache_rate(&row.tokens).unwrap_or_else(|| "—".into());
     lines.push(Line::styled(
         format!("Cache hit rate {cache_hit}"),
         theme.primary_text(),
