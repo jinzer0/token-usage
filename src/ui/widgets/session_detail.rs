@@ -192,8 +192,7 @@ fn render_history(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     for ((day, tokens), row) in days.into_iter().zip(rows) {
         let mut line = Line::styled(format!("{day}  "), theme.primary_text());
         super::charts::share_bar(&mut line, tokens.total_tokens, peak, bar_width, 0, theme);
-        let rate = format::cache_hit_rate(tokens.cache_read, tokens.input_total)
-            .unwrap_or_else(|| "—".into());
+        let rate = format::cache_rate(tokens).unwrap_or_else(|| "—".into());
         line.push_span(Span::styled(format!("{rate:>12}"), theme.muted_text()));
         line.push_span(Span::styled(
             format!(
@@ -364,9 +363,7 @@ fn detail_lines_with_data(
         ]));
     }
     push_mix(&mut lines, tokens, width, theme);
-    if tokens.cache_read <= tokens.input_total
-        && let Some(hit) = format::cache_hit_rate(tokens.cache_read, tokens.input_total)
-    {
+    if let Some(hit) = format::cache_rate(tokens) {
         lines.push(Line::from(vec![
             Span::styled("Cache hit", theme.muted_text()),
             Span::styled(
@@ -484,7 +481,7 @@ fn push_mix(lines: &mut Vec<Line<'static>>, tokens: &TokenStats, width: usize, t
     // Cache reads are part of input, reasoning is part of output. Writes can
     // already be included in input depending on the source.
     if total == 0
-        || tokens.cache_read > tokens.input_total
+        || !tokens.valid_cache_input()
         || tokens.input_total.checked_add(tokens.output_total) != Some(total)
     {
         lines.push(Line::styled("Token mix unavailable", theme.muted_text()));
@@ -843,6 +840,7 @@ mod tests {
     #[test]
     fn mix_uses_distinct_buckets_and_exact_bar_width() {
         let tokens = TokenStats {
+            cache_input_inconsistent: false,
             total_tokens: 1000,
             input_total: 800,
             input_uncached: 100,

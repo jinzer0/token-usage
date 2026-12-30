@@ -34,18 +34,13 @@ fn project_path(workspace: Option<&str>) -> &str {
         .trim_end_matches(['/', '\\'])
 }
 
-pub(super) fn valid_cache(tokens: &TokenStats) -> bool {
-    u128::from(tokens.cache_read) + u128::from(tokens.input_uncached)
-        <= u128::from(tokens.input_total)
-}
-
 impl<'a> Projects<'a> {
     pub fn add(&mut self, workspace: Option<&'a str>, tokens: &TokenStats) {
         // The short name is only for display. Independent checkouts can share it.
         let path = project_path(workspace);
         let project = self.0.entry(path).or_default();
         project.sessions += 1;
-        project.invalid_cache |= !valid_cache(tokens);
+        project.invalid_cache |= !tokens.valid_cache_input();
         project.tokens = project.tokens.saturating_add(tokens.total_tokens);
         project.input = project.input.saturating_add(tokens.input_total);
         project.cache = project.cache.saturating_add(tokens.cache_read);

@@ -35,6 +35,15 @@ tokscale revision `d4d1c751856e25913bce97bfbd7b254308863239`의 `crates/tokscale
 
 upstream 갱신은 immutable revision, 의미 차이 검토, 독립 기대값 및 실제 로그 대조를 거치는 별도 변경이다. 자동 다운로드나 런타임 fallback 엔진은 없다. 출처와 MIT 전문은 소스 헤더 및 `THIRD_PARTY_NOTICES`에 보존한다.
 
+## 후속 변경 검토
+
+최초 이식 이후 [Tokscale `c9a2fe2`의 집계기](https://github.com/junhoyeo/tokscale/blob/c9a2fe2c18da4ca380149ae19d67a7f08d594fb6/crates/tokscale-core/src/aggregator.rs)까지의 변경을 검토했다. 최초 이식 기준은 `d4d1c75`로 유지한다.
+
+- [반복 문자열 공유 #1587](https://github.com/junhoyeo/tokscale/pull/1587)을 참고해 한 번의 집계에서 같은 모델명을 `Rc<str>`로 공유한다. 루트 세션 메타데이터는 세션을 만들 때 한 번만 복사한다. 모델명의 대소문자와 effort 구분은 보존한다.
+- [합산 전 수치 검증 #1726](https://github.com/junhoyeo/tokscale/pull/1726)과 [캐시 검증 #1734](https://github.com/junhoyeo/tokscale/pull/1734)를 참고해 정규화된 각 입력에서 캐시 읽기와 미캐시 입력의 합이 입력 총량을 초과하는지 확인한다. 캐시 쓰기는 소스에 따라 미캐시 입력에 포함될 수 있어 별도로 더하지 않는다.
+- 단 한 건이라도 이 조건을 위반하면 해당 집계의 `TokenStats.cache_input_inconsistent`를 유지한다. 정상 행과 합쳐 수치상 모순이 사라져도 TUI에서 캐시 비율을 추정하지 않는다. 이 상태는 JSON에 내보내지 않으며 원래 수치와 오버플로 오류 계약은 유지한다.
+- [날짜 미상 사용량 처리 #1437](https://github.com/junhoyeo/tokscale/pull/1437)는 Claude Desktop에 관한 변경이다. 기존의 날짜 미상 그룹과 기간 필터 정책을 유지한다. 새 클라이언트 수집기와 비용 계산은 이번 집계기 변경에서 제외했다.
+
 ## 검증 조건
 
 전체·날짜·세션·모델·effort 배분, 캐시·추론 미상, 최대 수치와 overflow, 로컬 날짜 경계, 기간 필터 밖 마지막 사용 시각을 독립 기대값으로 확인한다. 실제 로컬 로그도 동일한 고정 입력으로 대조한다. upstream 총합 일치나 표본 확인만으로 전체 검증 완료를 선언하지 않는다.

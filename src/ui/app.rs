@@ -1536,6 +1536,7 @@ impl App {
     }
 }
 fn add_tokens(dst: &mut TokenStats, src: &TokenStats) {
+    dst.cache_input_inconsistent = !dst.valid_cache_input() || !src.valid_cache_input();
     dst.input_uncached = dst.input_uncached.saturating_add(src.input_uncached);
     dst.input_total = dst.input_total.saturating_add(src.input_total);
     dst.cache_read = dst.cache_read.saturating_add(src.cache_read);
@@ -1623,6 +1624,7 @@ pub(crate) fn daily_test_snapshot(keep: [bool; 3]) -> AggregateSnapshot {
             model: model.into(),
             reasoning_effort: Some(ReasoningEffort::High),
             tokens: TokenStats {
+                cache_input_inconsistent: false,
                 total_tokens: total,
                 input_total: input,
                 input_uncached: input - 10,
@@ -1687,6 +1689,28 @@ mod tests {
             .map(|&i| app.snapshot.sessions[i].key.id.0.as_str())
             .collect()
     }
+    #[test]
+    fn cache_inconsistency_is_sticky_in_filtered_totals_in_either_order() {
+        let invalid = TokenStats {
+            input_total: 1,
+            cache_read: 5,
+            ..Default::default()
+        };
+        let valid = TokenStats {
+            input_total: 20,
+            input_uncached: 10,
+            cache_write: 10,
+            ..Default::default()
+        };
+        for (a, b) in [(&invalid, &valid), (&valid, &invalid)] {
+            let mut total = TokenStats::default();
+            add_tokens(&mut total, a);
+            add_tokens(&mut total, b);
+            assert_eq!((total.cache_read, total.input_total), (5, 21));
+            assert_eq!(crate::ui::format::cache_rate(&total), None);
+        }
+    }
+
     #[test]
     fn parsed_subagents_show_only_roots_in_both_tabs_search_and_refresh() {
         use crate::{aggregate::aggregate, sources};

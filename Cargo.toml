@@ -1,7 +1,11 @@
 [package]
 name = "token-usage"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/jinzer0/token-usage"
+description = "Local CLI and TUI for token usage across Codex, GJC, OpenCode and Claude Code"
+exclude = ["/work/"]
 
 [dependencies]
 anyhow = "1"

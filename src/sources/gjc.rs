@@ -655,6 +655,7 @@ impl UsageObject {
             .context("token normalization overflow in input_total + output_total")?;
         let total_tokens = self.explicit_total().unwrap_or(component_total);
         Ok(TokenStats {
+            cache_input_inconsistent: false,
             input_uncached: input_total.saturating_sub(cache_read),
             input_total,
             cache_read,

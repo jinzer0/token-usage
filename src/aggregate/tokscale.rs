@@ -1,5 +1,7 @@
 // Derived from junhoyeo/tokscale, crates/tokscale-core/src/aggregator.rs,
-// pinned at d4d1c751856e25913bce97bfbd7b254308863239.
+// originally pinned at d4d1c751856e25913bce97bfbd7b254308863239.
+// Follow-up review at c9a2fe2c18da4ca380149ae19d67a7f08d594fb6:
+// share repeated model names within a scan and validate cache inputs before folding.
 // Adapted symbols: aggregate_by_session entry-fold, DailyFold::{add, finish},
 // DayAccumulator::{add_message, merge, into_contribution}, and SessionAccumulator
 // first/last-seen tracking. Sequential BTreeMap folds replace rayon reductions;
@@ -33,24 +35,43 @@
 
 use super::{EffortStats, ModelStats, SessionDayStats, SessionStats, checked_count, effort_label};
 use crate::domain::{ReasoningEffort, SessionKey, TokenStats, UsageRecord};
+use crate::scan::SessionMetadata;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, NaiveDate, Utc};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashSet},
+    rc::Rc,
+};
+
+/// Scan-local, exact UTF-8 keys. No global cache or change to serialized names.
+#[derive(Default)]
+pub(super) struct ModelNames(HashSet<Rc<str>>);
+
+impl ModelNames {
+    fn intern(&mut self, model: &str) -> Rc<str> {
+        if let Some(name) = self.0.get(model) {
+            return Rc::clone(name);
+        }
+        let name: Rc<str> = Rc::from(model);
+        self.0.insert(Rc::clone(&name));
+        name
+    }
+}
 
 #[derive(Default)]
 struct DayAccumulator {
     tokens: TokenStats,
     record_count: u64,
-    contributions: BTreeMap<(String, Option<ReasoningEffort>), (TokenStats, u64)>,
+    contributions: BTreeMap<(Rc<str>, Option<ReasoningEffort>), (TokenStats, u64)>,
 }
 
 impl DayAccumulator {
-    fn add_message(&mut self, record: &UsageRecord) -> Result<()> {
+    fn add_message(&mut self, record: &UsageRecord, names: &mut ModelNames) -> Result<()> {
         self.tokens.checked_add_assign(&record.tokens)?;
         checked_count(&mut self.record_count, 1, "day records")?;
         let (tokens, count) = self
             .contributions
-            .entry((record.model.clone(), record.reasoning_effort.clone()))
+            .entry((names.intern(&record.model), record.reasoning_effort.clone()))
             .or_default();
         tokens.checked_add_assign(&record.tokens)?;
         checked_count(count, 1, "model/effort records")
@@ -68,14 +89,21 @@ impl DayAccumulator {
     }
 
     fn into_contribution(self, day: Option<NaiveDate>) -> Result<SessionDayStats> {
-        let mut models: BTreeMap<String, ModelStats> = BTreeMap::new();
+        let mut models: Vec<ModelStats> = Vec::new();
         for ((model, effort), (tokens, record_count)) in self.contributions {
-            let entry = models.entry(model.clone()).or_insert_with(|| ModelStats {
-                model,
-                tokens: TokenStats::default(),
-                efforts: Vec::new(),
-                record_count: 0,
-            });
+            // The key sorts by model first, so its effort buckets are adjacent.
+            if models
+                .last()
+                .is_none_or(|last| last.model != model.as_ref())
+            {
+                models.push(ModelStats {
+                    model: model.to_string(),
+                    tokens: TokenStats::default(),
+                    efforts: Vec::new(),
+                    record_count: 0,
+                });
+            }
+            let entry = models.last_mut().expect("model bucket just created");
             entry.tokens.checked_add_assign(&tokens)?;
             checked_count(&mut entry.record_count, record_count, "model records")?;
             entry.efforts.push(EffortStats {
@@ -84,7 +112,6 @@ impl DayAccumulator {
                 record_count,
             });
         }
-        let mut models: Vec<_> = models.into_values().collect();
         for model in &mut models {
             model.efforts.sort_by(|a, b| {
                 b.tokens
@@ -114,11 +141,11 @@ struct DailyFold {
 }
 
 impl DailyFold {
-    fn add(&mut self, record: &UsageRecord) -> Result<()> {
+    fn add(&mut self, record: &UsageRecord, names: &mut ModelNames) -> Result<()> {
         let day = record
             .started_at
             .map(|at| at.with_timezone(&Local).date_naive());
-        self.days.entry(day).or_default().add_message(record)
+        self.days.entry(day).or_default().add_message(record, names)
     }
 
     fn finish(self) -> Result<(SessionDayStats, Vec<SessionDayStats>)> {
@@ -135,6 +162,7 @@ impl DailyFold {
 #[derive(Default)]
 pub(super) struct SessionAccumulator {
     days: DailyFold,
+    rooted: bool,
     parent: Option<SessionKey>,
     name: Option<String>,
     workspace: Option<String>,
@@ -143,6 +171,15 @@ pub(super) struct SessionAccumulator {
 }
 
 impl SessionAccumulator {
+    pub(super) fn new(root: Option<&SessionMetadata>) -> Self {
+        Self {
+            rooted: root.is_some(),
+            name: root.and_then(|m| m.name.clone()),
+            workspace: root.and_then(|m| m.workspace.clone()),
+            ..Self::default()
+        }
+    }
+
     // Called before time selection: recency includes excluded usage records.
     pub(super) fn observe_timestamp(&mut self, at: Option<DateTime<Utc>>) {
         if let Some(at) = at {
@@ -150,16 +187,21 @@ impl SessionAccumulator {
         }
     }
 
-    pub(super) fn add_message(&mut self, record: &UsageRecord) -> Result<()> {
-        self.days
-            .add(record)
-            .with_context(|| format!("session {}", record.session_key.qualified()))?;
-        self.parent = self
-            .parent
-            .take()
-            .or_else(|| record.parent_session_key.clone());
-        self.name = self.name.take().or_else(|| record.session_name.clone());
-        self.workspace = self.workspace.take().or_else(|| record.workspace.clone());
+    pub(super) fn add_message(
+        &mut self,
+        record: &UsageRecord,
+        names: &mut ModelNames,
+    ) -> Result<()> {
+        self.days.add(record, names)?;
+        // Never fill absent root metadata with a child's title or workspace.
+        if !self.rooted {
+            self.parent = self
+                .parent
+                .take()
+                .or_else(|| record.parent_session_key.clone());
+            self.name = self.name.take().or_else(|| record.session_name.clone());
+            self.workspace = self.workspace.take().or_else(|| record.workspace.clone());
+        }
         if let Some(at) = record.started_at {
             self.first_seen = Some(self.first_seen.map_or(at, |first| first.min(at)));
         }
@@ -225,14 +267,15 @@ mod tests {
             record(0, "Model", false),
         ];
         let mut direct = DayAccumulator::default();
+        let mut names = ModelNames::default();
         let mut left = DayAccumulator::default();
         let mut right = DayAccumulator::default();
         for record in &records {
-            direct.add_message(record).unwrap();
+            direct.add_message(record, &mut names).unwrap();
         }
-        left.add_message(&records[0]).unwrap();
+        left.add_message(&records[0], &mut names).unwrap();
         for record in &records[1..] {
-            right.add_message(record).unwrap();
+            right.add_message(record, &mut names).unwrap();
         }
         left.merge(&right).unwrap();
         assert_eq!(left.tokens, direct.tokens);
@@ -246,11 +289,46 @@ mod tests {
     }
 
     #[test]
+    fn repeated_model_names_share_storage_without_changing_case_or_effort() {
+        let mut names = ModelNames::default();
+        let mut first = DayAccumulator::default();
+        let mut second = DayAccumulator::default();
+        first
+            .add_message(&record(1, "Model", false), &mut names)
+            .unwrap();
+        let mut other = record(4, "Model", false);
+        other.reasoning_effort = Some(ReasoningEffort::Low);
+        second.add_message(&other, &mut names).unwrap();
+        let a = &first.contributions.keys().next().unwrap().0;
+        let b = &second.contributions.keys().next().unwrap().0;
+        assert!(Rc::ptr_eq(a, b));
+        second
+            .add_message(&record(7, "model", false), &mut names)
+            .unwrap();
+        assert_eq!(names.0.len(), 2);
+        drop(names);
+        first.merge(&second).unwrap();
+        let result = first.into_contribution(None).unwrap();
+        assert_eq!(result.models[0].model, "model");
+        assert_eq!(result.models[1].model, "Model");
+        assert_eq!(result.models[1].tokens.total_tokens, 5);
+        assert_eq!(result.models[1].efforts.len(), 2);
+        assert_eq!(
+            result.models[1].efforts[0].effort,
+            Some(ReasoningEffort::Low)
+        );
+    }
+
+    #[test]
     fn merge_rejects_overflow() {
+        let mut names = ModelNames::default();
         let mut left = DayAccumulator::default();
         let mut right = DayAccumulator::default();
-        left.add_message(&record(u64::MAX, "m", false)).unwrap();
-        right.add_message(&record(1, "m", false)).unwrap();
+        left.add_message(&record(u64::MAX, "m", false), &mut names)
+            .unwrap();
+        right
+            .add_message(&record(1, "m", false), &mut names)
+            .unwrap();
         assert!(left.merge(&right).is_err());
     }
 }
